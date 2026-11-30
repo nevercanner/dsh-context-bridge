@@ -27,6 +27,7 @@ import {
   buildHandoff,
   digestSummary,
   latestCompactionSummary,
+  lastUserRequest,
   recentTurns,
   todosFromEvents,
   toolTrail,
@@ -273,6 +274,9 @@ export async function collectHandoffInput(ctx, { sessionId, agent, projectRoot, 
   const summaryLines = digestSummary(latestCompactionSummary(events))
   const recent = recentTurns(events, recentTurnCount)
   const requests = userRequests(events, { limit: 3 })
+  // 最后一轮用户要求原文：单独取，不压换行、不摘要。
+  // 这是新会话最高优先级的输入 —— 摘要可能漏字，原文不会。
+  const lastRequestRaw = lastUserRequest(events)
   // 下面两项是「文档不空」的保险：待办（tool-todo）和摘要（compaction）
   // 在本机默认都没启用，只有原始要求与工具轨迹一定存在。
   const trail = toolTrail(events)
@@ -286,6 +290,7 @@ export async function collectHandoffInput(ctx, { sessionId, agent, projectRoot, 
     summaryLines,
     recent,
     requests,
+    lastRequestRaw,
     toolTrail: trail,
     turnCount: countTurns(events),
     eventCount: events.length,
@@ -471,6 +476,7 @@ export async function runHandoff(ctx, input) {
     const material = promptMaterial({
       title: facts.title,
       requests: facts.requests,
+      lastRequestRaw: facts.lastRequestRaw,
       todos: facts.todos,
       summaryLines: facts.summaryLines,
       facts: facts.facts,

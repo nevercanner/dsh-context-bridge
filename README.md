@@ -66,12 +66,15 @@ pointer line — details are delegated to the archive file:
 | Section | Content | Source |
 |---|---|---|
 | header | source title/id, bus name, **archive file path**, scale (turns / events) | archive result |
-| 现在要做什么 | the in-progress todo, else the **user's last request verbatim** | `todo/write` → `user/message` |
-| 用户最近的原始要求 | last 3 user messages verbatim (600 chars each) | `user/message` |
-| 已经做到哪 | completed todos + compaction summary + tool-call trail (name + command/path) | `todo/write` / `compaction/summary` / `tool/call` |
-| 下一步 | remaining todos; when there are none it says so and points at the last request | `todo/write` |
-| 项目事实 | working directory and the last turns (ask → result) | turns derived from `turn/start` |
-| 注意 | sections may be empty, read the archive for the full text, check the repo first | — |
+| one-line summary | the in-progress todo, else the user's last request | `todo/write` / `user/message` / local or model digest |
+| **last request (verbatim · do this)** | pinned near the top, **line breaks and wording preserved** (up to 1800 chars); harness-injected system-reminders / runtime snapshots stripped | last `user/message` |
+| what is done | conclusion-only: completed todos, assistant wrap-ups, changed-file surface | `todo/write` / `assistant/message` / `tool/call` |
+| next step | in-progress todo first, then remaining todos; falls back to the last request | `todo/write` → `user/message` |
+| key facts | changed files, commands, errors, constraints, decisions — one line each with counts | `tool/call` / `tool/result` / `user/message` |
+| earlier requests (for reference) | earlier 3 user messages squashed to one line (600 chars each); duplicates of the pinned last request are omitted | `user/message` |
+| recent turns / watch-outs | one line per turn; constraints, gotchas, tool trail, cwd, self-check reminders | turns / digest / `tool/call` |
+
+**Budget**: default `docBudget: 3000`. When exceeded, the document first drops "recent turns", then "earlier requests" — the **verbatim last request is never dropped** — and only then hard-truncates with a "see the archive" note. The handoff document is a route map, not a copy of the conversation.
 
 Generated from the source session's own event log (`sessionQuery`, read-only), not
 from a model call: it costs no tokens and cannot invent facts it was not given.

@@ -36,10 +36,11 @@ import { factSections, salientFacts } from './salient.js'
 
 const SECTION = {
   headline: '## 一句话',
+  lastRequest: '## 最后一轮要求（原文 · 照做）',
   state: '## 已经做到哪',
   todo: '## 下一步',
   facts: '## 关键事实',
-  requests: '## 用户最近的原始要求',
+  requests: '## 更早的用户要求（供参考）',
   recent: '## 最近几轮',
   avoid: '## 注意事项',
 }
@@ -196,6 +197,57 @@ export function userRequests(events, { limit = 3, maxChars = 600 } = {}) {
   return out.slice(-limit)
 }
 
+/** 最后一轮用户要求单独保留的最大字数；超了就在归档里看全文。 */
+const LAST_REQUEST_MAX = 1800
+
+/**
+ * 把 harness 注入的样板从用户消息里剥掉，留下用户真正说的话。
+ * 这些块每轮都会塞进 user/message（系统规则 / 运行时快照 / 时间戳），
+ * 原样贴进交接文档会把真正的任务淹掉。
+ */
+function stripInjectedBoilerplate(text) {
+  let out = String(text ?? '')
+    .replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, '')
+    .replace(/<acp[^>]*>[\s\S]*?<\/acp>/g, '')
+  const lines = out.split(/\r?\n/)
+  const kept = []
+  let skipping = false
+  const BOILERPLATE = /^(Current runtime context\.|Time sampled while|Elapsed since|\[model changed:|\[Compressed conversation section\])/
+  for (const line of lines) {
+    if (BOILERPLATE.test(line.trim())) {
+      skipping = true
+      continue
+    }
+    if (skipping) {
+      // 跳过注入块到下一个空行（注入块之间以空行分段）
+      if (line.trim() === '') skipping = false
+      continue
+    }
+    kept.push(line)
+  }
+  return kept.join('\n').replace(/^\n+/, '').replace(/\n+$/, '').trim()
+}
+
+/**
+ * 最后一轮用户消息**原文**：不压换行、不摘要、不改写。
+ * 这是新会话最高优先级的输入 —— 摘要可能漏字，原文不会。
+ * 返回 { turn, text }；没有用户消息时返回 undefined。
+ */
+export function lastUserRequest(events) {
+  const { stampOf } = turnMap(events)
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    const row = events[i]
+    if (row?.type !== 'user/message') continue
+    const raw = stripInjectedBoilerplate(messageText(row))
+    if (raw === '') continue
+    return {
+      turn: stampOf(row),
+      text: raw.length > LAST_REQUEST_MAX ? `${raw.slice(0, LAST_REQUEST_MAX)}\n\n（原文更长，完整内容见上方归档）` : raw,
+    }
+  }
+  return undefined
+}
+
 /** 从 tool/call 的参数里挑一句最能说明「在干什么」的（命令/路径/查询优先）。 */
 function toolHint(raw) {
   if (typeof raw !== 'string') return ''
@@ -249,7 +301,8 @@ function eventIndexOf(events, predicate) {
  * @param {Array} [input.currentEvents] 原始事件（可选，仅用于补提取关键事实与事件锚点）
  * @param {object} [input.digest] 见 {@link localDigest} / {@link parseDigest}
  * @param {Array} [input.recent] 见 {@link recentTurns}
- * @param {Array} [input.requests] 见 {@link userRequests}
+ * @param {Array} [input.requests] 见 {@link userRequests}（更早的要求，供参考）
+ * @param {{turn:number, text:string}} [input.lastRequestRaw] 见 {@link lastUserRequest}（最后一轮原文，不传则从 currentEvents 现取）
  * @param {{total:number, items:Array}} [input.toolTrail] 见 {@link toolTrail}
  * @param {string} [input.archivePath] 旧上下文归档文件
  * @param {number} [input.eventCount] 归档里的事件数
@@ -268,6 +321,7 @@ export function buildHandoff(input) {
     summaryLines = [],
     recent = [],
     requests = [],
+    lastRequestRaw = undefined,
     toolTrail: trail = undefined,
     archivePath = '',
     eventCount = 0,
@@ -284,6 +338,14 @@ export function buildHandoff(input) {
         ? {}
         : salientFacts(events)
   const digest = input?.digest !== null && typeof input?.digest === 'object' ? input.digest : undefined
+  // 最后一轮要求：优先用调用方显式给的原文；没给就从原始事件里现取。
+  // 只有 text 非空才算数 —— 宿主日志里 user/message 可能是纯系统注入。
+  const rawRequest =
+    lastRequestRaw !== null && typeof lastRequestRaw === 'object' && typeof lastRequestRaw.text === 'string' && lastRequestRaw.text.trim() !== ''
+      ? lastRequestRaw
+      : events !== undefined
+        ? lastUserRequest(events)
+        : undefined
 
   const name = String(projectRoot).split(/[\\/]/).filter(Boolean).pop() ?? ''
   const lines = []
@@ -344,6 +406,18 @@ export function buildHandoff(input) {
   if (digest !== undefined && digest.source === 'llm') lines.push('> 主线由模型压缩生成；所有路径/命令/错误以「关键事实」与归档为准。')
   lines.push('')
 
+  // ── 最后一轮要求（原文 · 照做）─────────────────────────────────────
+  // 放在「一句话」之后、所有摘要之前：这是新会话最高优先级的输入。
+  // 摘要可能漏字/改写，原文不会；保留换行与编号，照着做即可。
+  if (rawRequest !== undefined) {
+    lines.push(SECTION.lastRequest)
+    lines.push('')
+    lines.push(`> 第 ${rawRequest.turn} 轮用户原话，逐字保留（不摘要、不改写）。新会话照这条做。`)
+    lines.push('')
+    lines.push(rawRequest.text)
+    lines.push('')
+  }
+
   // ── 已经做到哪 ───────────────────────────────────────────────────────
   const didLines = []
   if (digest !== undefined && Array.isArray(digest.bullets) && digest.bullets.length > 0) {
@@ -402,13 +476,16 @@ export function buildHandoff(input) {
     }
   }
 
-  // ── 用户原始要求（逐字）──────────────────────────────────────────────
-  if (requests.length > 0) {
+  // ── 更早的用户要求（逐字，供参考）──────────────────────────────────
+  // 最后一轮原文已经单独放在文档最前面；这里只列更早的 3 条，
+  // 避免同一句要求既在头部原文、又在这里重复出现。
+  const earlierRequests = requests.filter((item) => rawRequest === undefined || item.turn !== rawRequest.turn || item.text !== rawRequest.text)
+  if (earlierRequests.length > 0) {
     lines.push(SECTION.requests)
     lines.push('')
-    lines.push('> 逐字保留，防止「待办为空 = 任务丢失」。')
+    lines.push('> 更早的用户要求（已压成一行，仅供回溯；最后一轮要求见文档开头原文）。')
     lines.push('')
-    for (const item of requests) {
+    for (const item of earlierRequests) {
       lines.push(`- 第 ${item.turn} 轮：${clip(item.text, 400)}`)
     }
     lines.push('')
@@ -441,17 +518,21 @@ export function buildHandoff(input) {
   lines.push('  需要原文时读上面的归档文件，那里是完整事件流，不是摘要。')
   lines.push('- 动手前先确认仓库当前状态（`git status` / 测试），不要假设本文件写完就没变化。')
 
-  // ── 字数预算：超了就从「最近几轮 / 原始要求」往前砍，正文不许无限长 ──
+  // ── 字数预算：先砍「最近几轮 / 更早要求」（都是可再生的摘要），
+  // 「最后一轮原文」「关键事实」「下一步」保留 —— 正文不许无限长。
   let text = lines.join('\n')
   const max = Number.isFinite(budget) && budget > 400 ? budget : DEFAULT_DOC_BUDGET
-  if (text.length > max && recent.length > 0) {
-    const start = lines.indexOf(SECTION.recent)
-    const stop = lines.indexOf(SECTION.avoid)
-    if (start >= 0 && stop > start) {
-      lines.splice(start, stop - start)
-      text = lines.join('\n')
-    }
+  const dropSection = (from, to) => {
+    const start = lines.indexOf(from)
+    if (start < 0) return false
+    const stop = lines.indexOf(to, start + 1)
+    if (stop < 0) return false
+    lines.splice(start, stop - start)
+    text = lines.join('\n')
+    return true
   }
+  if (text.length > max) dropSection(SECTION.recent, SECTION.avoid)
+  if (text.length > max) dropSection(SECTION.requests, SECTION.avoid)
   if (text.length > max) text = `${text.slice(0, max)}\n\n> （正文已按 ${max} 字预算截断，完整内容见上方归档文件）\n`
 
   return `${text.replace(/\n{3,}/g, '\n\n').trimEnd()}\n`

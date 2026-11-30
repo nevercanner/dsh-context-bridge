@@ -271,8 +271,14 @@ export function promptMaterial(input, { budget = 9000 } = {}) {
     if (text !== '') lines.push(`${label}${cut(text, 400)}`)
   }
   push('会话标题：', source.title)
+  // 最后一轮要求原文是最高优先级：保换行、不 squash，给模型看的版本也要保真。
+  const raw = source.lastRequestRaw
+  if (raw !== null && typeof raw === 'object' && typeof raw.text === 'string' && raw.text.trim() !== '') {
+    lines.push(`【最后一轮用户要求·原文·最高优先级】第${raw.turn}轮：`)
+    lines.push(cut(raw.text, 1200))
+  }
   for (const item of Array.isArray(source.requests) ? source.requests.slice(-6) : []) {
-    push(`第${item.turn}轮用户要求：`, item.text)
+    push(`第${item.turn}轮用户要求（更早）：`, item.text)
   }
   for (const item of Array.isArray(source.todos) ? source.todos : []) {
     push(`待办[${item.status}]：`, item.content)
@@ -304,6 +310,7 @@ export const DIGEST_PROMPT = [
   '"next":["下一步：可执行动作，≤5条"],',
   '"guard":["别踩的坑/必须遵守的约束，≤3条"]}',
   '硬要求：原文里的文件路径、命令、错误信息必须原样保留；不要写“继续推进”“按计划进行”这类空话；',
+  '【最后一轮用户要求·原文】是最高优先级输入：headline 和 next 必须围绕它写，不得改写它的动作；',
   '如果某节确实没有内容，给空数组。',
 ].join('\n')
 
