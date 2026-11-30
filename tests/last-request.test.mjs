@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { buildHandoff, lastUserRequest } from '../src/handoff.js'
-import { promptMaterial } from '../src/digest.js'
+import { localDigest, promptMaterial } from '../src/digest.js'
 
 const withLastTurn = (text) => [
   { type: 'turn/start', data: { turn: 1 } },
@@ -51,6 +51,19 @@ test('lastUserRequest 在完全没有真实用户消息时返回 undefined', () 
   assert.equal(lastUserRequest(events), undefined)
 })
 
+test('buildHandoff 一句话与置顶原文是同一句时不再重复', () => {
+  const text = '我希望你能抱着写毕业论文的态度去写研报，至少要有引用吧'
+  const output = buildHandoff({
+    projectRoot: 'D:\\proj',
+    title: '# 交接文档：研报变现路径研究',
+    requests: [{ turn: 15, text }],
+    currentEvents: withLastTurn(text),
+  })
+  assert.ok(output.includes('## 最后一轮要求（原文 · 照做）'))
+  assert.ok(!output.includes('## 一句话'))
+  assert.ok(output.indexOf('## 最后一轮要求') < output.indexOf('## 已经做到哪'))
+})
+
 test('buildHandoff 把最后一轮原文放在最显眼处，更早要求降级', () => {
   const events = withLastTurn('现在把最后一轮的原文照做')
   const text = buildHandoff({
@@ -62,13 +75,25 @@ test('buildHandoff 把最后一轮原文放在最显眼处，更早要求降级'
     currentEvents: events,
   })
   assert.ok(text.includes('## 最后一轮要求（原文 · 照做）'))
-  assert.ok(text.includes('**现在把最后一轮的原文照做**'))
-  assert.ok(text.indexOf('## 一句话') < text.indexOf('## 最后一轮要求'))
+  assert.ok(text.includes('现在把最后一轮的原文照做'))
+  // 原文与「一句话」同源时不再重复输出「一句话」节
+  assert.ok(!text.includes('## 一句话'))
   assert.ok(text.indexOf('## 最后一轮要求') < text.indexOf('## 已经做到哪'))
   assert.ok(text.includes('## 更早的用户要求（供参考）'))
   // 同一轮不重复出现在「更早」里
   const earlier = text.slice(text.indexOf('## 更早的用户要求'))
   assert.ok(!earlier.includes('第 2 轮：'))
+})
+
+test('localDigest 下一步在原文存在时指向置顶节，不复述原话', () => {
+  const text = '我希望你能抱着写毕业论文的态度去写研报，至少要有引用吧'
+  const digest = localDigest({
+    title: '研报变现路径研究',
+    requests: [{ turn: 15, text }],
+    lastRequestRaw: { turn: 15, text },
+  })
+  assert.ok(!digest.next.some((line) => line.includes(text)))
+  assert.ok(digest.next.some((line) => line.includes('最后一轮要求')))
 })
 
 test('buildHandoff 预算不足时先砍「最近几轮 / 更早要求」，保留原文', () => {

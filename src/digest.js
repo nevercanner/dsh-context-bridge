@@ -167,12 +167,18 @@ export function pickLines(candidates, { maxLines = BULLET_MAX, budget = 900 } = 
  */
 export function localDigest(input) {
   const source = input !== null && typeof input === 'object' ? input : {}
-  const requests = Array.isArray(source.requests) ? source.requests : []
+  const rawRequest = source.lastRequestRaw
+  const hasRaw = rawRequest !== null && typeof rawRequest === 'object' && typeof rawRequest.text === 'string' && rawRequest.text.trim() !== ''
+  // 最后一轮原文单独作为最高优先级材料；requests 里同轮同句的条目要剔除，
+  // 否则「一句话」和「下一轮」会把同一句话当成两条不同输入。
+  const requests = (Array.isArray(source.requests) ? source.requests : []).filter(
+    (item) => !hasRaw || item?.turn !== rawRequest.turn || item?.text !== rawRequest.text,
+  )
   const todos = Array.isArray(source.todos) ? source.todos : []
   const recent = Array.isArray(source.recent) ? source.recent : []
   const facts = source.facts !== null && typeof source.facts === 'object' ? source.facts : {}
   const title = squash(source.title)
-  const lastRequest = requests.length > 0 ? squash(requests[requests.length - 1].text) : ''
+  const lastRequest = hasRaw ? squash(rawRequest.text) : requests.length > 0 ? squash(requests[requests.length - 1].text) : ''
   const head = recent.length > 0 ? recent[recent.length - 1] : undefined
   const inProgress = todos.find((item) => item && item.status === 'in_progress')
   // 工具轨迹：证「做到哪」比助手自述更硬（它说做完了，但最后一次调用失败过）
@@ -223,7 +229,8 @@ export function localDigest(input) {
     next.push(line)
     if (next.length >= BULLET_MAX) break
   }
-  if (next.length === 0 && lastRequest !== '') next.push(`按最后要求继续：${cut(lastRequest, 200)}`)
+  if (next.length === 0 && hasRaw) next.push('按文档开头的「最后一轮要求（原文 · 照做）」执行，动手前先确认仓库当前状态')
+  else if (next.length === 0 && lastRequest !== '') next.push(`按最后要求继续：${cut(lastRequest, 200)}`)
   if (next.length === 0) next.push('源会话没有留下待办：先 git status + 读归档，再决定做什么')
 
   // ── 别碰 / 必须遵守：约束 + 错误原文里最痛的那一条 ──

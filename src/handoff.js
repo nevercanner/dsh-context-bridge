@@ -62,6 +62,22 @@ function oneLine(text) {
     .trim()
 }
 
+/**
+ * headline 是否就是最后一轮原文本身（可能只是被截断/压过换行）。
+ * 是的话「一句话」节再写一遍等于把同一句话贴两遍 —— 直接跳过那一节。
+ */
+function sameMainline(headline, raw) {
+  const norm = (value) =>
+    String(value ?? '')
+      .replace(/[\r\n\t]/g, '')
+      .replace(/[\s，。！？、；：,.!?;:"'「」『』（）()]/g, '')
+      .toLowerCase()
+  const a = norm(headline)
+  const b = norm(raw)
+  if (a.length < 4 || b.length < 4) return false
+  return a === b || b.startsWith(a) || a.startsWith(b)
+}
+
 /** 取一条消息事件里的纯文本：兼容 data.content（user/message）与 data.message.content（assistant/message）。 */
 export function messageText(row) {
   const content = row?.data?.message?.content ?? row?.data?.content
@@ -399,22 +415,25 @@ export function buildHandoff(input) {
           : head !== undefined && head.ask !== ''
             ? clip(head.ask, 160)
             : '（源会话没有留下明确的当前任务，请看下面的关键事实并读归档）'
-  lines.push(SECTION.headline)
-  lines.push('')
-  lines.push(`**${clip(oneLine(headline), 200)}**`)
-  if (digest !== undefined && digest.source === 'llm') lines.push('')
-  if (digest !== undefined && digest.source === 'llm') lines.push('> 主线由模型压缩生成；所有路径/命令/错误以「关键事实」与归档为准。')
-  lines.push('')
-
   // ── 最后一轮要求（原文 · 照做）─────────────────────────────────────
-  // 放在「一句话」之后、所有摘要之前：这是新会话最高优先级的输入。
-  // 摘要可能漏字/改写，原文不会；保留换行与编号，照着做即可。
+  // 置顶：这是新会话最高优先级的输入。摘要可能漏字/改写，原文不会；
+  // 保留换行与编号，照着做即可。原来排它前面的「一句话主线」如果就是
+  // 这句原话（本地摘要回退或模型照抄），再写一遍等于重复，直接跳过。
   if (rawRequest !== undefined) {
     lines.push(SECTION.lastRequest)
     lines.push('')
     lines.push(`> 第 ${rawRequest.turn} 轮用户原话，逐字保留（不摘要、不改写）。新会话照这条做。`)
     lines.push('')
     lines.push(rawRequest.text)
+    lines.push('')
+  }
+  const headlineDuplicatesRaw = rawRequest !== undefined && sameMainline(headline, rawRequest.text)
+  if (!headlineDuplicatesRaw) {
+    lines.push(SECTION.headline)
+    lines.push('')
+    lines.push(`**${clip(oneLine(headline), 200)}**`)
+    if (digest !== undefined && digest.source === 'llm') lines.push('')
+    if (digest !== undefined && digest.source === 'llm') lines.push('> 主线由模型压缩生成；所有路径/命令/错误以「关键事实」与归档为准。')
     lines.push('')
   }
 
@@ -446,7 +465,9 @@ export function buildHandoff(input) {
     nextLines.push(`[${mark}] ${clip(item.content, 200)}`)
   }
   if (nextLines.length === 0) {
-    if (lastRequest !== undefined) nextLines.push(`按「${clip(lastRequest.text, 120)}」继续，动手前先确认仓库当前状态`)
+    // 置顶原文已经写了完整要求，这里只指回它，不再复述一遍。
+    if (rawRequest !== undefined) nextLines.push('按文档开头的「最后一轮要求（原文 · 照做）」执行，动手前先确认仓库当前状态')
+    else if (lastRequest !== undefined) nextLines.push(`按「${clip(lastRequest.text, 120)}」继续，动手前先确认仓库当前状态`)
     else nextLines.push('（源会话没有留下待办；先 git status + 读归档，再决定做什么）')
   }
   for (const line of nextLines.slice(0, todoLimit)) lines.push(`- ${clip(line, 240)}`)

@@ -296,7 +296,7 @@ export async function collectHandoffInput(ctx, { sessionId, agent, projectRoot, 
     eventCount: events.length,
     // ↓ 新增：压缩后的关键事实 + 本地摘要 + 原始事件（给 buildHandoff 算锚点用）
     facts,
-    digest: localDigest({ title: sessionTitleOf(ctx, agent) ?? '', requests, todos, summaryLines, facts, recent }),
+    digest: localDigest({ title: sessionTitleOf(ctx, agent) ?? '', requests, lastRequestRaw, todos, summaryLines, facts, recent }),
     currentEvents: events,
   }
 }

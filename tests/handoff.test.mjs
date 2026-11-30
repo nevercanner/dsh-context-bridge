@@ -166,8 +166,8 @@ test('buildHandoff 在待办为空时用最后一条用户要求当「下一步�
     toolTrail: toolTrail(realEvents),
     currentEvents: realEvents,
   })
-  // 待办为空 → 下一步退化成「按最后一条要求继续」，不出现「没有明确当前任务」
-  assert.ok(text.includes('按「补上 token 过期测试'))
+  // 待办为空 → 下一步指回置顶原文，不出现「没有明确当前任务」
+  assert.ok(text.includes('按文档开头的「最后一轮要求（原文 · 照做）」执行'))
   assert.ok(text.includes('## 最后一轮要求（原文 · 照做）'))
   assert.ok(text.includes('ops_bash「跑测试」'))
   assert.ok(!text.includes('（源会话没有留下明确的当前任务'))
