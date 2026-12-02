@@ -16,7 +16,7 @@ DSH 会话**自动交接**。会话跑到 **15 轮**（`handoffRounds`，可改�
 
 | 路径 | 触发点 | 说明 |
 |---|---|---|
-| 自动 | `session/event` 的 `turn/end`，且当前轮次 ≥ `handoffRounds` | 只在**一轮收尾**后动手，不在 turn 中途打断（否则用户刚发的这一轮永远得不到回答）。日志里会出现 `handoff triggered at round 15` |
+| 自动 | `session/event` 的 `turn/end`，且当前轮次 ≥ `handoffRounds` | 只在**一轮收尾**后动手，不在 turn 中途打断（否则用户刚发的这一轮永远得不到回答）。轮次默认按宿主的 `turn/end` 数（`roundsMode: "turn"`，含评审重试、中断重发这些轮）；想按「人真正说话的轮」算就设 `roundsMode: "user"`。日志里会出现 `handoff triggered at round 15` |
 | 手动 | 会话行 `…` 菜单的 **上下文交接：生成并续接** / 面板里的 **立即交接** | 人的判断永远优先：想提前换会话就点 |
 
 同一会话的**同一轮只尝试一次**。归档失败时交接整体中止（不建会话、不登记总线、原会话继续跑），并且不会在后续每一轮重撞同一个磁盘错误。
@@ -27,7 +27,7 @@ DSH 会话**自动交接**。会话跑到 **15 轮**（`handoffRounds`，可改�
 2. **建新会话**：`agents.create({ sessionId, agentOptions, meta: { cwd, parentSession } })`，**不带 seed**（seed 里的 `user/message` 会占住 surface 首家，把日志写成读不回来的形状）。
 3. **登记会话总线**：注册名 = **侧边栏手动命名的会话名**（`session/title` 事件且 `source.kind === 'user'`），先把旧会话的同名登记摘掉（名称转移，避免同名双 owner）；没手动命名则回退成新会话 id（UUID）。
 4. **投递交接文档**：走 `agent.followup()`，让它真的开始干活，而不是挂着一份文档不动。
-5. **藏起旧会话**：`workspaceRegistry.archiveSession()`（活动时报错则重试 `{ stopActivity: true }`）。旧会话不再出现在活跃列表，但仍可从归档文件恢复。
+5. **藏起旧会话**：`workspaceRegistry.archiveSession()`。若旧会话还有**进行中的轮**（`turn/start` 未收尾），不掐断——先只写归档，等这一轮收尾后的下一次 `turn/end` 再补做移出（自动交接路径会在后续轮重试同一步，已交接的会话不会被二次交接）。没有进行中的轮时，活动报错才退 `{ stopActivity: true }`。旧会话不再出现在活跃列表，但仍可从归档文件恢复。
 
 这几步的失败处理都在 `src/handoff-host.js` 的 `runHandoff` 里写成了显式分支，顺序不可调换。
 
@@ -39,6 +39,8 @@ DSH 会话**自动交接**。会话跑到 **15 轮**（`handoffRounds`，可改�
 |---|---|---|
 | 头部 | 源会话标题/id、总线名、**旧上下文归档文件路径**、规模（几轮 / 几条事件）、**事件定位锚点**（`events[#68]` 这种，直接照着去归档里看） | 归档结果 |
 | **最后一轮要求（原文 · 照做）** | 置顶、逐字保留**换行与措辞**（上限 1800 字），自动剥掉 harness 注入的 system-reminder / 运行时快照；新会话照这条做，不摘要、不改写 | 最后一条 `user/message` |
+| **上一轮结论（原文 · 完稿）** | 第 N 轮（触发交接那一轮）助手的**最终回复原文**，不摘要、不改写（预算 = 文档预算的 50%，最多 2400 字）；排在置顶要求之后，新会话从这里接上，不必重做已完成的事 | 最后一条 `assistant/message`（剥掉 reasoning） |
+| **最后一轮要求（引用 · 摘要）** | 当最后一轮用户消息**本身是一份交接文档**时（交接链滚动的典型形态），只留「一句话摘要 + 归档事件锚点引用」，不再逐字搬运整份交接文档——防止交接链逐代全量膨胀（套娃）；全文仍在归档里可回溯 | 最后一条 `user/message` 的识别 |
 | 一句话 | 20 字以内说清这活在干嘛：进行中的待办 → 最后一条要求 → 上一轮提问 → 会话标题（模型摘要开启时用模型给的主线）。**与置顶原文同义时不重复输出** | `todo/write` / `user/message` / 本地或模型摘要 |
 | 已经做到哪 | 只留**结论**：已完成待办、助手收尾结论、改动面（最高频 3 个文件）。过程话术（"我来看看"）一律丢 | `todo/write` / `assistant/message` / `tool/call` |
 | 下一步 | 进行中优先，然后剩余待办；没有待办时**指回置顶原文**（不再复述整句），并提示先 `git status` | `todo/write` → `user/message` |
@@ -93,6 +95,8 @@ v0.3.0 起：轮次由 `turn/start` 推出（`turnMap`），用户消息按当�
   "todoLimit": 8,
   "recentTurns": 3,
   "docBudget": 3000,
+  "roundsMode": "turn",
+  "docTitle": "交接文档",
   "summarizer": { "mode": "local", "timeoutMs": 12000 },
   "openNewSession": true
 }
@@ -107,6 +111,8 @@ v0.3.0 起：轮次由 `turn/start` 推出（`turnMap`），用户消息按当�
 | `todoLimit` | `8` | 文档里最多列几条待办 |
 | `recentTurns` | `3` | 总结最近几轮 |
 | `docBudget` | `3000` | 交接文档正文字数预算（400–30000）；超了先砍「最近几轮」整节 |
+| `roundsMode` | `"turn"` | `turn` = 按宿主轮次（含评审重试/中断）；`user` = 只数含**真人消息**的轮（`source.kind === "user"`，插件注入的评审/时间快照不算） |
+| `docTitle` | `"交接文档"` | 抬头 `# 交接文档：<项目>`。填 `""` 或 `false` 就不输出抬头（识别交接文档仍成立，靠归档指针与小节结构） |
 | `summarizer` | `{mode:"local"}` | `local` = 纯本地规则压缩；`llm` = 额外调一次模型做真人话压缩，**有 `timeoutMs` 上限，失败静默回落 local** |
 | `openNewSession` | `true` | 交接后把界面切到新会话 |
 
@@ -123,6 +129,8 @@ v0.3.0 起：轮次由 `turn/start` 推出（`turnMap`），用户消息按当�
 - `agents.create` / `workspaceRegistry.archiveSession` 是宿主 API；不提供的宿主上，插件会说明原因，不会假装成功（归档文件仍然会写）。
 - 新会话继承的是 cwd 和 `parentSession` 指向，不是完整父历史 —— 完整历史在归档 JSON 里。
 - 自动交接是「一轮收尾就换会话」，不做压缩判断。要「先压缩、压不动才换」，把 `autoHandoff` 关掉、只在需要时手动点。
+- 「15 轮」数的是宿主轮次，不是人说话的次数：一个请求被评审插件打回重做 3 次，就是 3 轮。觉得换得太勤，`roundsMode: "user"` 或把 `handoffRounds` 调大。
+- 同一个会话**只交接一次**。已交接的会话后续轮只用来补做「移出活跃列表」，不会再生成第二份归档、第二个新会话。
 
 ## 会话日志修复工具
 

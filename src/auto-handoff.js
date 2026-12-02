@@ -18,9 +18,9 @@
  */
 
 import { readProjectConfig } from './project-config.js'
-import { resolveProjectRoot, runHandoff } from './handoff-host.js'
+import { archiveOldSession, resolveProjectRoot, runHandoff } from './handoff-host.js'
 import { resolve } from './ctx-services.js'
-import { countTurns, shouldAutoHandoff } from './rounds.js'
+import { roundsOf, shouldAutoHandoff } from './rounds.js'
 
 /** 触发日志里必须出现的字样（验收：日志中可见 handoff triggered at round N）。 */
 export function triggerMessage(rounds, threshold, sessionId) {
@@ -63,14 +63,14 @@ async function projectRootFor(ctx, { sessionId, agent, session }) {
 }
 
 /** 当前轮次：内存快照优先，其次从会话日志 fold（后台/刚恢复的会话也能算）。 */
-async function roundsFor(ctx, { sessionId, session }) {
-  const fromSession = countTurns(eventsOf(session))
+async function roundsFor(ctx, { sessionId, session, mode }) {
+  const fromSession = roundsOf(eventsOf(session), mode)
   if (fromSession > 0) return fromSession
   const query = resolve(ctx, 'sessionQuery')
   if (query !== undefined && typeof query.readSession === 'function') {
     try {
       const read = await query.readSession(sessionId)
-      const rounds = countTurns(read?.events)
+      const rounds = roundsOf(read?.events, mode)
       if (rounds > 0) return rounds
     } catch {
       // 继续退
@@ -80,7 +80,7 @@ async function roundsFor(ctx, { sessionId, session }) {
     try {
       const observation = await query.observeSession(sessionId)
       try {
-        return countTurns(observation?.events)
+        return roundsOf(observation?.events, mode)
       } finally {
         if (typeof observation?.[Symbol.dispose] === 'function') observation[Symbol.dispose]()
       }
@@ -103,6 +103,8 @@ async function roundsFor(ctx, { sessionId, session }) {
 export function createAutoHandoff({ ctx, logger, inFlight, randomUUID }) {
   /** sessionId → 已经尝试过交接的轮次 */
   const lastAttempt = new Map()
+  /** 已交接、但旧会话可能还没移出活跃列表的会话（下一轮 turn/end 补做一次归档） */
+  const handedOff = new Set()
   /** 最近一次跳过交接的原因（诊断用；侧栏 status 会读它） */
   const lastSkip = new Map()
 
@@ -118,6 +120,13 @@ export function createAutoHandoff({ ctx, logger, inFlight, randomUUID }) {
     const sessionId = typeof session?.id === 'string' ? session.id : ''
     if (sessionId === '') return undefined
     if (inFlight !== undefined && inFlight.has(sessionId)) return skip(sessionId, 'already in flight')
+    // 已经交接过的会话：不再交接第二次，只把「还没移出活跃列表」这件事补做完
+    // （归档时若它还有进行中的轮，会先跳过强制停活，见 archiveOldSession）。
+    if (handedOff.has(sessionId)) {
+      const hidden = await archiveOldSession(ctx, sessionId)
+      if (hidden.ok) handedOff.delete(sessionId)
+      return skip(sessionId, `already handed off${hidden.ok ? '（旧会话已移出活跃列表）' : `（仍待移除：${hidden.detail}）`}`)
+    }
     try {
       const agents = resolve(ctx, 'agents')
       const agent = typeof agents?.get === 'function' ? agents.get(sessionId) : undefined
@@ -129,7 +138,7 @@ export function createAutoHandoff({ ctx, logger, inFlight, randomUUID }) {
       const config = await readProjectConfig(projectRoot)
       if (config.enabled !== true) return skip(sessionId, `disabled by ${projectRoot}/.dsh-bridge.json`)
       if (config.autoHandoff !== true) return skip(sessionId, 'autoHandoff=false')
-      const rounds = await roundsFor(ctx, { sessionId, session })
+      const rounds = await roundsFor(ctx, { sessionId, session, mode: config.roundsMode })
       if (rounds <= 0) return skip(sessionId, 'rounds=0（日志里既没有 turn/start 也没有带 turn 的 user/message）', { rounds })
       if (!shouldAutoHandoff({ config, rounds })) {
         return skip(sessionId, `rounds ${rounds} < threshold ${config.handoffRounds}`, { rounds })
@@ -149,6 +158,8 @@ export function createAutoHandoff({ ctx, logger, inFlight, randomUUID }) {
         if (result.ok) {
           lastAttempt.delete(sessionId)
           lastSkip.delete(sessionId)
+          // 旧会话可能还留在活跃列表（归档被推迟），下一轮 turn/end 再补一次
+          handedOff.add(sessionId)
           logger?.info?.(
             `[dsh-context-bridge] auto handoff done: ${sessionId} -> ${result.sessionId}` +
               (result.name === undefined ? '' : `（总线名「${result.name}」）`) +

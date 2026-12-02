@@ -30,7 +30,7 @@ plugin entirely write `{"enabled": false}`.
 
 | Path | Trigger | Notes |
 |---|---|---|
-| Automatic | `turn/end` on `session/event`, current round ≥ `handoffRounds` | Only after a turn **finishes** — never mid-turn, which would swallow the reply to the message you just sent. The log shows `handoff triggered at round 15` |
+| Automatic | `turn/end` on `session/event`, current round ≥ `handoffRounds` | Only after a turn **finishes** — never mid-turn, which would swallow the reply to the message you just sent. Rounds are the host's `turn/end` count by default (`roundsMode: "turn"`, which includes review retries and interrupted turns); set `roundsMode: "user"` to count only turns that carry a human message. The log shows `handoff triggered at round 15` |
 | Manual | **上下文交接：生成并续接** in the session `…` menu / **立即交接** in the panel | Human judgement still wins: click to hand off early |
 
 Each round is attempted **at most once** per session. If archiving fails the whole
@@ -51,9 +51,12 @@ and the same disk error is not retried on every later turn.
    entry first; with no manual name it falls back to the new session id (UUID).
 4. **Deliver the handoff document** via `agent.followup()` so the session starts
    working.
-5. **Hide the old session**: `workspaceRegistry.archiveSession()` (retried with
-   `{ stopActivity: true }` when it is still active). It leaves the active list
-   but stays recoverable from the archive file.
+5. **Hide the old session**: `workspaceRegistry.archiveSession()`. If the old
+   session still has a **running turn** (`turn/start` without `turn/end`) the
+   plugin does not cut it off: the archive is written and the move out of the
+   active list is retried on the next `turn/end` (a session is never handed off
+   twice). With no running turn it retries `{ stopActivity: true }` on failure.
+   It leaves the active list but stays recoverable from the archive file.
 
 The failure branches for each step live in `runHandoff` (`src/handoff-host.js`);
 the order is not interchangeable.
@@ -66,6 +69,7 @@ pointer line — details are delegated to the archive file:
 | Section | Content | Source |
 |---|---|---|
 | header | source title/id, bus name, **archive file path**, scale (turns / events) | archive result |
+| **previous conclusion (verbatim · complete)** | the assistant's **final reply** of the triggering round, unsummarised (budget = 50% of the doc budget, max 2400 chars); sits right after the pinned request so the new session continues instead of redoing finished work | last `assistant/message` (reasoning stripped) |
 | one-line summary | the in-progress todo, else the user's last request | `todo/write` / `user/message` / local or model digest |
 | **last request (verbatim · do this)** | pinned near the top, **line breaks and wording preserved** (up to 1800 chars); harness-injected system-reminders / runtime snapshots stripped | last `user/message` |
 | what is done | conclusion-only: completed todos, assistant wrap-ups, changed-file surface | `todo/write` / `assistant/message` / `tool/call` |
@@ -147,6 +151,8 @@ count (otherwise every session would register a name the user never chose).
   "todoLimit": 8,
   "recentTurns": 3,
   "docBudget": 3000,
+  "roundsMode": "turn",
+  "docTitle": "交接文档",
   "summarizer": { "mode": "local", "timeoutMs": 12000 },
   "openNewSession": true
 }
@@ -161,6 +167,8 @@ count (otherwise every session would register a name the user never chose).
 | `todoLimit` | `8` | todos listed in the document |
 | `recentTurns` | `3` | turns summarised into the document |
 | `docBudget` | `3000` | body character budget (400–30000); when exceeded the "recent turns" section is dropped first, then the text is hard-truncated |
+| `roundsMode` | `"turn"` | `turn` = host rounds (review retries and interrupted turns count); `user` = only rounds containing a **human** message (`source.kind === "user"`; plugin-injected reviews and time snapshots do not count) |
+| `docTitle` | `"交接文档"` | heading `# 交接文档：<project>`. Set `""`/`false` to omit the heading entirely (detection still works via the archive pointer and section structure) |
 | `summarizer` | `{mode:"local"}` | `local` = deterministic rule-based compression; `llm` = one extra model call to phrase the digest, bounded by `timeoutMs` and silently falling back to `local` on timeout/error |
 | `openNewSession` | `true` | navigate the UI to the new session after it is created |
 
@@ -187,6 +195,11 @@ No restart is needed after a config change: the file is re-read before every
   (the archive file is still written).
 - The new session inherits the cwd and the source session as `parentSession`, not
   the full parent history — that lives in the archive JSON.
+- "Round 15" counts host turns, not human messages: one request bounced three
+  times by a review plugin is three rounds. If it swaps too eagerly, set
+  `roundsMode: "user"` or raise `handoffRounds`.
+- A session is handed off **once**. Later turns only retry the move out of the
+  active list; they never produce a second archive or a second new session.
 - Automatic handoff swaps sessions at a turn boundary and makes no compaction
   judgement. To keep "compact first, hand off only if that stops helping", set
   `autoHandoff: false` and click when you decide.

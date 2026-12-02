@@ -32,6 +32,20 @@ const DEFAULTS = {
   autoHandoff: true,
   /** 自动交接阈值（轮）。默认 15 —— 用户要求的默认值；改它下一轮即生效，无需重启。 */
   handoffRounds: 15,
+  /**
+   * 一轮怎么算（v0.5.0）：
+   *   · `turn`（默认）：宿主每个 turn/end 算一轮 —— 含评审打回重写、自动续跑的轮，
+   *     保护上下文最快，但用户会觉得「才聊了两句就到 15 轮」。
+   *   · `user`：只有「含真实用户消息（source.kind === 'user'）的轮」才计数 ——
+   *     更贴近「15 轮对话」的直觉，自动重试不白吃轮次。
+   * 改它同样下一轮生效。
+   */
+  roundsMode: 'turn',
+  /**
+   * 交接文档抬头（默认 `交接文档`，渲染成 `# 交接文档：<项目名>`）。
+   * 写空字符串即不输出这一行 —— 它对读者只是标题，去掉不影响任何逻辑。
+   */
+  docTitle: '交接文档',
   /** 旧上下文归档目录（相对项目根）。 */
   archiveDir: '.dsh-archive',
   /**
@@ -86,6 +100,13 @@ function pickSummarizer(value) {
   }
 }
 
+/** 抬头：显式 false → 不输出；字符串 → 去掉首部 # 与空白；其余（含缺省）→ 默认「交接文档」。 */
+function pickDocTitle(value) {
+  if (value === false) return ''
+  if (typeof value !== 'string') return DEFAULTS.docTitle
+  return value.replace(/^#+\s*/, '').trim()
+}
+
 /** 把磁盘上的原始配置规范化；坏文件一律按默认（开启）处理，绝不因为配置错就让插件抛。 */
 export function normalizeConfig(raw) {
   const source = raw !== null && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}
@@ -99,6 +120,9 @@ export function normalizeConfig(raw) {
     autoHandoff: source.autoHandoff !== false,
     // 1~500 轮之间夹紧：0 或负数会让「每轮都交接」，那等于把会话撕碎。
     handoffRounds: pickNumber(source.handoffRounds, DEFAULTS.handoffRounds, 1, 500),
+    // 只认 'user'；写别的（含缺省）都按 turn 算，保持 0.2.0 以来的口径。
+    roundsMode: source.roundsMode === 'user' ? 'user' : 'turn',
+    docTitle: pickDocTitle(source.docTitle),
     archiveDir: pickPath(source.archiveDir),
     // 400 字以下文档承载不了任何有效信息，30000 字以上等于没压缩。
     docBudget: pickNumber(source.docBudget, DEFAULTS.docBudget, 400, 30000),

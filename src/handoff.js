@@ -37,6 +37,8 @@ import { factSections, salientFacts } from './salient.js'
 const SECTION = {
   headline: '## 一句话',
   lastRequest: '## 最后一轮要求（原文 · 照做）',
+  lastRequestRef: '## 最后一轮要求（引用 · 摘要）',
+  conclusion: '## 上一轮结论（原文 · 完稿）',
   state: '## 已经做到哪',
   todo: '## 下一步',
   facts: '## 关键事实',
@@ -187,7 +189,8 @@ export function recentTurns(events, turns = 3) {
     if (text === '') continue
     const slot = byTurn.get(turn) ?? { turn, ask: '', did: '' }
     if (type === 'user/message') {
-      if (slot.ask === '') slot.ask = oneLine(text)
+      // 评审 steer / 时间快照不是用户说的话，别让它占掉这一轮的「问」
+      if (slot.ask === '' && !isMachineMessage(row)) slot.ask = oneLine(text)
     } else {
       slot.did = oneLine(text)
     }
@@ -206,11 +209,72 @@ export function userRequests(events, { limit = 3, maxChars = 600 } = {}) {
   const out = []
   for (const row of events) {
     if (row?.type !== 'user/message') continue
+    if (isMachineMessage(row)) continue
     const text = oneLine(messageText(row))
     if (text === '') continue
     out.push({ turn: stampOf(row), text: clip(text, maxChars) })
   }
+  // 全是机器消息时至少留一条最近的，别让「更早的要求」整节凭空消失
+  if (out.length === 0) {
+    const last = lastUserRequest(events, { allowMachine: true })
+    if (last !== undefined) out.push({ turn: last.turn, text: clip(oneLine(last.text), maxChars) })
+  }
   return out.slice(-limit)
+}
+
+/**
+ * 这条 user/message 是「机器说的」还是「人说的」。
+ *
+ * 宿主会给每轮塞进好几条 user/message，它们**不是**用户的要求：
+ *   · `source.kind === 'plugin:dsh-answer-reviewer'` —— 评审模型打回重写的 steer；
+ *   · `source.kind === 'time-context'` —— 时间快照（Time sampled while…）；
+ *   · `source.kind === 'system' | 'developer'` —— 系统/开发者消息。
+ * 以前只看「最后一条 user/message」，于是交接文档开头贴的是
+ * 「An independent review model scored your previous reply 38/100…」，
+ * 用户真正那句「测试结果怎么样，这次热重载还会崩吗」反而被挤掉。
+ *
+ * 判定方式是**白名单**：`source.kind === 'user'` 一定是人；没有 source 的
+ * 老日志按人处理；只有明确列出的机器 kind 才丢 —— 宁可多留一条，
+ * 也不能把用户的原话误删。
+ */
+const MACHINE_KINDS = new Set(['time-context', 'system', 'developer', 'compaction', 'goal', 'runtime'])
+const MACHINE_TEXT = /^(An independent review model scored your previous reply|This is retry \d+ of \d+|Time sampled while preparing turn|Browser time zone for this request|Do not mention this review process)/i
+
+export function isMachineMessage(row) {
+  const source = row?.data?.source
+  const kind = typeof source?.kind === 'string' ? source.kind : ''
+  if (kind === 'user') return false
+  if (MACHINE_KINDS.has(kind)) return true
+  if (kind.startsWith('plugin:')) return true
+  // 没有 source 或未知 kind：按人处理，再用文本特征兜一层
+  const head = oneLine(messageText(row)).slice(0, 120)
+  return MACHINE_TEXT.test(head)
+}
+
+/**
+ * 源会话最后一条**助手最终回复**原文（一问一答里那个「答」）。
+ *
+ * 这是 0.5.0 修的坑：交接发生在 `turn/end`，那一轮的结论已经写进日志，
+ * 但文档里只把 `head.did` 塞进「已经做到哪」并被 240 字裁掉；一旦本地摘要
+ * 有 bullets，连这 240 字都不进 —— 于是「15 轮时 agent 正在出最终结论，
+ * 交接后新会话完全不知道结论是什么」。
+ *
+ * @returns {{turn:number, step:number, text:string}|undefined}
+ */
+export function lastAssistantConclusion(events) {
+  const list = Array.isArray(events) ? events : []
+  for (let i = list.length - 1; i >= 0; i -= 1) {
+    const row = list[i]
+    if (row?.type !== 'assistant/message') continue
+    const text = String(messageText(row) ?? '').replace(/\r/g, '').trim()
+    if (text === '') continue
+    return {
+      turn: Number(row?.data?.turn) || 0,
+      step: Number(row?.data?.step) || 0,
+      text,
+    }
+  }
+  return undefined
 }
 
 /** 最后一轮用户要求单独保留的最大字数；超了就在归档里看全文。 */
@@ -249,19 +313,25 @@ function stripInjectedBoilerplate(text) {
  * 这是新会话最高优先级的输入 —— 摘要可能漏字，原文不会。
  * 返回 { turn, text }；没有用户消息时返回 undefined。
  */
-export function lastUserRequest(events) {
+export function lastUserRequest(events, { allowMachine = false } = {}) {
   const { stampOf } = turnMap(events)
-  for (let i = events.length - 1; i >= 0; i -= 1) {
-    const row = events[i]
-    if (row?.type !== 'user/message') continue
-    const raw = stripInjectedBoilerplate(messageText(row))
-    if (raw === '') continue
-    return {
-      turn: stampOf(row),
-      text: raw.length > LAST_REQUEST_MAX ? `${raw.slice(0, LAST_REQUEST_MAX)}\n\n（原文更长，完整内容见上方归档）` : raw,
+  const pick = (skipMachine) => {
+    for (let i = events.length - 1; i >= 0; i -= 1) {
+      const row = events[i]
+      if (row?.type !== 'user/message') continue
+      if (skipMachine && isMachineMessage(row)) continue
+      const raw = stripInjectedBoilerplate(messageText(row))
+      if (raw === '') continue
+      return {
+        turn: stampOf(row),
+        machine: isMachineMessage(row),
+        text: raw.length > LAST_REQUEST_MAX ? `${raw.slice(0, LAST_REQUEST_MAX)}\n\n（原文更长，完整内容见上方归档）` : raw,
+      }
     }
+    return undefined
   }
-  return undefined
+  // 先找「人说的」；一条都没有（纯自动会话）才退到机器消息，保证文档不空。
+  return allowMachine ? (pick(true) ?? pick(false)) : pick(true)
 }
 
 /** 从 tool/call 的参数里挑一句最能说明「在干什么」的（命令/路径/查询优先）。 */
@@ -301,6 +371,41 @@ function eventIndexOf(events, predicate) {
     if (predicate(events[i])) return i
   }
   return undefined
+}
+
+/**
+ * 这条用户消息本身是不是一份交接文档。
+ * 交接链滚动时上一份交接文档常被当作「最后一轮用户原文」贴回，
+ * 逐字搬运会让文档逐代膨胀（套娃）；识别后只留引用 + 摘要。
+ */
+function isHandoffDocument(text) {
+  const value = String(text ?? '')
+  // 抬头可关（docTitle: ""），所以「不是靠 # 交接文档 认亲」：
+  // 归档指针行或两个以上本插件独有的小节标题，任一命中即认定。
+  const marks = value.match(/^## (一句话|最后一轮要求|上一轮结论|已经做到哪|下一步|关键事实|最近几轮|注意事项)/gm)
+  const marked = Array.isArray(marks) && marks.length >= 2
+  const pointer = /旧上下文已完整归档[：:]/.test(value)
+  return (/^# 交接文档/m.test(value) && (marked || pointer)) || pointer || marked
+}
+
+/** 抽交接文档的「一句话主线」作摘要；抽不到退到首行实质文本。 */
+function handoffSummary(text) {
+  const lines = String(text ?? '').split(/\r?\n/)
+  const i = lines.findIndex((line) => line.trim() === '## 一句话')
+  if (i >= 0) {
+    for (let j = i + 1; j < Math.min(i + 6, lines.length); j += 1) {
+      const m = lines[j].match(/^\*\*(.+?)\*\*/)
+      if (m) return clip(oneLine(m[1]), 200)
+    }
+  }
+  const k = lines.findIndex((line) => line.includes('最后一轮要求'))
+  if (k >= 0) {
+    for (let j = k + 1; j < Math.min(k + 6, lines.length); j += 1) {
+      const line = lines[j].trim()
+      if (line !== '' && !line.startsWith('>') && !line.startsWith('##')) return clip(oneLine(line), 200)
+    }
+  }
+  return clip(oneLine(text), 200)
 }
 
 /**
@@ -344,7 +449,12 @@ export function buildHandoff(input) {
     turnCount = 0,
     todoLimit = 8,
     budget = DEFAULT_DOC_BUDGET,
+    docTitle = '交接文档',
+    conclusion = undefined,
   } = input ?? {}
+
+  // 预算要先生效：下面「上一轮结论」留多长取决于它
+  const max = Number.isFinite(budget) && budget > 400 ? budget : DEFAULT_DOC_BUDGET
 
   const events = Array.isArray(input?.currentEvents) ? input.currentEvents : undefined
   const facts =
@@ -366,8 +476,13 @@ export function buildHandoff(input) {
   const name = String(projectRoot).split(/[\\/]/).filter(Boolean).pop() ?? ''
   const lines = []
 
-  lines.push(`# 交接文档${name === '' ? '' : `：${name}`}`)
-  lines.push('')
+  // 抬头可关（配置 docTitle: ""）：它对读者只是标题，唯一作用是让下一份交接
+  // 认出「上一轮要求」本身是一份交接文档（见 isHandoffDocument，已不依赖它）。
+  const heading = typeof docTitle === 'string' ? docTitle.trim() : ''
+  if (heading !== '') {
+    lines.push(`# ${heading}${name === '' ? '' : `：${name}`}`)
+    lines.push('')
+  }
   const origin = []
   if (title !== '') origin.push(`来自会话「${clip(oneLine(title), 60)}」`)
   if (sourceSessionId !== '') origin.push(`\`${sourceSessionId}\``)
@@ -420,13 +535,48 @@ export function buildHandoff(input) {
   // 保留换行与编号，照着做即可。原来排它前面的「一句话主线」如果就是
   // 这句原话（本地摘要回退或模型照抄），再写一遍等于重复，直接跳过。
   if (rawRequest !== undefined) {
-    lines.push(SECTION.lastRequest)
+    if (isHandoffDocument(rawRequest.text)) {
+      // 交接链套娃防护：上一份交接文档被当成「最后一轮原文」时，逐字搬运
+      // 会让文档逐代膨胀。只留引用（归档事件锚点）+ 一句话摘要，全文可回溯。
+      const seq = eventIndexOf(events ?? [], (row) => row?.type === 'user/message')
+      const anchor = seq === undefined ? '（归档内最后一条 user/message）' : `context_snapshot.events[#${seq}]`
+      lines.push(SECTION.lastRequestRef)
+      lines.push('')
+      lines.push('> 最后一轮用户消息本身是一份交接文档；为避免交接链逐代全量搬运，这里只留引用与摘要，全文见归档锚点。')
+      lines.push('')
+      lines.push(`- 摘要：${handoffSummary(rawRequest.text)}`)
+      lines.push(`- 原文位置：${anchor}`)
+      lines.push('')
+    } else {
+      lines.push(SECTION.lastRequest)
+      lines.push('')
+      lines.push(`> 第 ${rawRequest.turn} 轮用户原话，逐字保留（不摘要、不改写）。新会话照这条做。`)
+      lines.push('')
+      lines.push(rawRequest.text)
+      lines.push('')
+    }
+  }
+  // ── 上一轮结论（原文 · 完稿）───────────────────────────────────────
+  // 交接点是 turn/end，那一轮的最终回复**已经落盘**。以前它没有独立小节，
+  // 只在「已经做到哪」里被 clip 到 240 字（且本地摘要有 bullets 时连这行都不写），
+  // 结果「15 轮时 agent 刚出完最终结论，新会话完全不知道结论是什么」。
+  // 现在结论单独成节、逐字保留，并按预算上限裁剪。
+  const finalAnswer = conclusion !== null && typeof conclusion === 'object' && typeof conclusion.text === 'string' && conclusion.text.trim() !== ''
+    ? conclusion
+    : events !== undefined
+      ? lastAssistantConclusion(events)
+      : undefined
+  if (finalAnswer !== undefined) {
+    const allowance = Math.max(600, Math.min(2400, Math.floor(max * 0.5)))
+    lines.push(SECTION.conclusion)
     lines.push('')
-    lines.push(`> 第 ${rawRequest.turn} 轮用户原话，逐字保留（不摘要、不改写）。新会话照这条做。`)
+    const where = Number(finalAnswer.turn) > 0 ? `第 ${finalAnswer.turn} 轮` : '源会话最后一轮'
+    lines.push(`> ${where}的最终回复原文（${finalAnswer.text.length} 字，未摘要；超预算部分见归档）。新会话从这里接上，不要重做已经做完的事。`)
     lines.push('')
-    lines.push(rawRequest.text)
+    lines.push(clip(finalAnswer.text, allowance))
     lines.push('')
   }
+
   const headlineDuplicatesRaw = rawRequest !== undefined && sameMainline(headline, rawRequest.text)
   if (!headlineDuplicatesRaw) {
     lines.push(SECTION.headline)
@@ -507,7 +657,10 @@ export function buildHandoff(input) {
     lines.push('> 更早的用户要求（已压成一行，仅供回溯；最后一轮要求见文档开头原文）。')
     lines.push('')
     for (const item of earlierRequests) {
-      lines.push(`- 第 ${item.turn} 轮：${clip(item.text, 400)}`)
+      const shown = isHandoffDocument(item.text)
+        ? `［交接文档·已摘要］${handoffSummary(item.text)}`
+        : clip(item.text, 400)
+      lines.push(`- 第 ${item.turn} 轮：${shown}`)
     }
     lines.push('')
   }
@@ -540,9 +693,8 @@ export function buildHandoff(input) {
   lines.push('- 动手前先确认仓库当前状态（`git status` / 测试），不要假设本文件写完就没变化。')
 
   // ── 字数预算：先砍「最近几轮 / 更早要求」（都是可再生的摘要），
-  // 「最后一轮原文」「关键事实」「下一步」保留 —— 正文不许无限长。
+  // 「最后一轮原文」「上一轮结论」「关键事实」「下一步」保留 —— 正文不许无限长。
   let text = lines.join('\n')
-  const max = Number.isFinite(budget) && budget > 400 ? budget : DEFAULT_DOC_BUDGET
   const dropSection = (from, to) => {
     const start = lines.indexOf(from)
     if (start < 0) return false

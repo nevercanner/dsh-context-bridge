@@ -177,8 +177,11 @@ async function main() {
   const doc = String(pushed[0]?.content?.[0]?.text ?? '')
   check('文档带上了用户原始要求（真实形状下也不丢）', doc.includes('把这个插件做出来'), doc.slice(0, 400))
   check('文档带上了工具轨迹', doc.includes('edit「src/index.js」'), doc.slice(0, 600))
+  check('文档带上了上一轮结论原文（不是只有 240 字摘要）',
+    doc.includes('## 上一轮结论（原文 · 完稿）') && doc.includes('做完一半'), doc.slice(0, 600))
   check('文档头写了归档文件路径（新会话能 read 到全文）',
     doc.includes('旧上下文已完整归档') && doc.includes('.dsh-archive'), doc.slice(0, 300))
+  check('默认带「# 交接文档」抬头', doc.startsWith('# 交接文档'), doc.slice(0, 60))
 
   console.log('5) 自动交接：跑到第 15 轮的 turn/end 就强制交接（不手动点）')
   const autoEvents = []

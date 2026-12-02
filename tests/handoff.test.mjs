@@ -3,6 +3,9 @@ import assert from 'node:assert/strict'
 import {
   buildHandoff,
   digestSummary,
+  isMachineMessage,
+  lastAssistantConclusion,
+  lastUserRequest,
   latestCompactionSummary,
   recentTurns,
   todosFromEvents,
@@ -188,4 +191,101 @@ test('buildHandoff 把归档路径写进文档头（否则新会话看不到归�
   assert.ok(text.includes('session-abc-2026.json'))
   assert.ok(text.includes('4 条事件'))
   assert.match(text, /read 这个文件/)
+})
+
+// ── 真实事故回归：15 轮时 agent 刚出完结论，交接文档里却没有结论 ──────────
+// 事件形状照抄 D:\deepseek\.dsh-archive\session-b232f265-*.json 的尾部：
+//   turn 15 里先有用户真话，随后是评审插件打回重写的 steer×4、时间快照×1，
+//   最后才是这一轮的 assistant 最终回复。
+const reviewEvents = [
+  { type: 'turn/start', seq: 100, data: { turn: 15 } },
+  {
+    type: 'user/message',
+    seq: 101,
+    data: { content: [{ type: 'text', text: '测试结果怎么样，这次热重载还会崩吗' }], source: { kind: 'user' } },
+  },
+  {
+    type: 'user/message',
+    seq: 102,
+    data: {
+      content: [{ type: 'text', text: 'An independent review model scored your previous reply 38/100, which is below the quality gate.\nFix the issue and reply again.' }],
+      source: { kind: 'plugin:dsh-answer-reviewer', note: 'steer-4/5' },
+    },
+  },
+  {
+    type: 'user/message',
+    seq: 103,
+    data: {
+      content: [{ type: 'text', text: 'Time sampled while preparing turn 15, step 5: 2026-12-02T01:05:46+08:00\nBrowser time zone for this request: Asia/Shanghai.' }],
+      source: { kind: 'time-context', form: 'snapshot' },
+    },
+  },
+  {
+    type: 'assistant/message',
+    seq: 104,
+    data: {
+      turn: 15,
+      step: 5,
+      message: {
+        role: 'assistant',
+        content: [
+          { type: 'reasoning', text: '思考不该出现在文档里' },
+          { type: 'text', text: '结论：崩溃是租约定时器跨越 fiber 生命周期造成的，已在 apply() 加 alive 标志并清空定时器。' },
+        ],
+      },
+    },
+  },
+  { type: 'turn/end', seq: 105, data: { turn: 15, reason: { kind: 'completed' } } },
+]
+
+test('isMachineMessage 认得评审 steer 与时间快照，认得出真人', () => {
+  assert.equal(isMachineMessage(reviewEvents[1]), false)
+  assert.equal(isMachineMessage(reviewEvents[2]), true)
+  assert.equal(isMachineMessage(reviewEvents[3]), true)
+})
+
+test('lastUserRequest 跳过机器消息，取最后一条真人要求', () => {
+  const last = lastUserRequest(reviewEvents)
+  assert.equal(last.turn, 15)
+  assert.equal(last.machine, false)
+  assert.equal(last.text, '测试结果怎么样，这次热重载还会崩吗')
+})
+
+test('lastAssistantConclusion 取最后一轮 assistant 原文（正文，不含 reasoning）', () => {
+  const final = lastAssistantConclusion(reviewEvents)
+  assert.equal(final.turn, 15)
+  assert.match(final.text, /^结论：崩溃是租约定时器/)
+  assert.ok(!final.text.includes('思考不该出现在文档里'))
+})
+
+test('buildHandoff 把上一轮结论逐字带过去（不再只有 240 字摘要）', () => {
+  const text = buildHandoff({
+    projectRoot: 'D:\deepseek',
+    sourceSessionId: 'session-b232f265',
+    currentEvents: reviewEvents,
+    lastRequestRaw: lastUserRequest(reviewEvents),
+    conclusion: lastAssistantConclusion(reviewEvents),
+    todoLimit: 4,
+  })
+  assert.ok(text.includes('## 上一轮结论（原文 · 完稿）'))
+  assert.ok(text.includes('结论：崩溃是租约定时器跨越 fiber 生命周期造成的'))
+  assert.ok(!text.includes('An independent review model scored'))
+  // 顺序：要求在前，结论紧跟
+  assert.ok(text.indexOf('## 最后一轮要求') < text.indexOf('## 上一轮结论'))
+})
+
+test('docTitle 为空时不输出「# 交接文档」抬头，且仍能被认成交接文档', () => {
+  const text = buildHandoff({
+    projectRoot: 'D:\deepseek',
+    docTitle: '',
+    currentEvents: reviewEvents,
+    lastRequestRaw: lastUserRequest(reviewEvents),
+    conclusion: lastAssistantConclusion(reviewEvents),
+    archivePath: 'D:\deepseek\.dsh-archive\session-x.json',
+    eventCount: 6,
+    turnCount: 15,
+  })
+  assert.ok(!text.startsWith('# 交接文档'))
+  assert.ok(text.includes('## 最后一轮要求（原文 · 照做）'))
+  assert.ok(text.includes('旧上下文已完整归档'))
 })

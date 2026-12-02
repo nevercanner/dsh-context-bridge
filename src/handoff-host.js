@@ -27,6 +27,7 @@ import {
   buildHandoff,
   digestSummary,
   latestCompactionSummary,
+  lastAssistantConclusion,
   lastUserRequest,
   recentTurns,
   todosFromEvents,
@@ -36,7 +37,7 @@ import {
 import { localDigest, promptMaterial } from './digest.js'
 import { salientFacts } from './salient.js'
 import { modelDigest } from './summarizer.js'
-import { countTurns } from './rounds.js'
+import { countTurns, hasRunningTurn } from './rounds.js'
 import { writeContextArchive } from './archive.js'
 import { resolve } from './ctx-services.js'
 import { readManualSessionName, titleTextOf } from './session-name.js'
@@ -291,6 +292,8 @@ export async function collectHandoffInput(ctx, { sessionId, agent, projectRoot, 
     recent,
     requests,
     lastRequestRaw,
+    // 最后一轮的最终回复：交接点就是 turn/end，它已经落盘了，必须带过去
+    conclusion: lastAssistantConclusion(events),
     toolTrail: trail,
     turnCount: countTurns(events),
     eventCount: events.length,
@@ -390,6 +393,18 @@ export async function archiveOldSession(ctx, sessionId) {
     await registry.archiveSession(sessionId)
     return { ok: true, detail: '旧会话已从活跃列表归档' }
   } catch {
+    // 第二步会带 stopActivity —— 它会掐断正在跑的那一轮。
+    // 用户看到的就是「agent 正在出最终结论，忽然被强制交接」。
+    // 所以先确认没有进行中的 turn；有就推迟（return deferred），
+    // 下一轮 turn/end 由 auto-handoff 的 handedOff 分支补做。
+    const running = hasRunningTurn((await readEvents(ctx, sessionId).catch(() => [])) ?? [])
+    if (running) {
+      return {
+        ok: false,
+        deferred: true,
+        detail: '旧会话仍有进行中的轮，未强制停止（归档文件已写好）；等这一轮收尾后再移出活跃列表',
+      }
+    }
     try {
       await registry.archiveSession(sessionId, { stopActivity: true })
       return { ok: true, detail: '旧会话已归档，并已通知各 provider 停止它的活动' }
@@ -513,6 +528,9 @@ export async function runHandoff(ctx, input) {
     budget: config.docBudget ?? config.budget,
     archivePath: archive.file,
     eventCount: archive.eventCount,
+    // 抬头可配（docTitle: "" 即不输出那一行）
+    docTitle: config.docTitle,
+    conclusion: facts.conclusion,
   })
 
   const agents = resolve(ctx, 'agents')

@@ -11,6 +11,8 @@
  * 「最大的 user/message turn 号」—— 仍然按轮而非按条计。
  */
 
+import { isMachineMessage, turnMap } from './handoff.js'
+
 /** 默认交接阈值（轮）。配置项 handoffRounds 的默认值也来自这里。 */
 export const DEFAULT_HANDOFF_ROUNDS = 15
 
@@ -46,6 +48,53 @@ export function countTurns(events) {
     if (turn !== undefined && turn > fromMessages) fromMessages = turn
   }
   return fromMessages
+}
+
+/**
+ * 数「人真正参与的轮」：只有含真实用户消息（source.kind === 'user'）的 turn 才算。
+ *
+ * 为什么需要这个口径：宿主每轮都可能追加评审 steer（`source.kind:
+ * 'plugin:dsh-answer-reviewer'`）和自动续跑，同一个用户请求能烧掉三四个 turn。
+ * 按 turn 数算，用户会觉得「我才说了两句话就到 15 轮就被强制交接」；
+ * 按人轮算才贴近「15 轮对话」的直觉。由 `roundsMode: "user"` 启用。
+ *
+ * @param {Array<object>} [events]
+ * @returns {number}
+ */
+export function countUserTurns(events) {
+  const list = Array.isArray(events) ? events : []
+  const { stampOf } = turnMap(list)
+  const seen = new Set()
+  for (const row of list) {
+    if (row?.type !== 'user/message') continue
+    if (isMachineMessage(row)) continue
+    seen.add(stampOf(row))
+  }
+  return seen.size
+}
+
+/** 按配置的口径数轮：`user` = 人轮，其它（含缺省）= 宿主 turn。 */
+export function roundsOf(events, mode) {
+  return mode === 'user' ? countUserTurns(events) : countTurns(events)
+}
+
+/**
+ * 会话里是否有「已经开始、还没收尾」的 turn。
+ * 归档旧会话时如果用 stopActivity 强行停活，进行中的那一轮会被掐断 ——
+ * 用户看到的就是「agent 正在出最终结论，忽然被交接」。所以先看这个。
+ */
+export function hasRunningTurn(events) {
+  const list = Array.isArray(events) ? events : []
+  const open = new Set()
+  for (const row of list) {
+    const type = row?.type
+    if (type !== 'turn/start' && type !== 'turn/end') continue
+    const turn = turnNumberOf(row)
+    if (turn === undefined) continue
+    if (type === 'turn/start') open.add(turn)
+    else open.delete(turn)
+  }
+  return open.size > 0
 }
 
 /**

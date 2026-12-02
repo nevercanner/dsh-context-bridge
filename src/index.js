@@ -200,6 +200,8 @@ function routesFor(ctx, logger) {
           recentTurns: config.recentTurns,
           autoHandoff: config.autoHandoff === true,
           handoffRounds: config.handoffRounds,
+          roundsMode: config.roundsMode,
+          docTitle: config.docTitle,
           archiveDir: config.archiveDir,
           archiveDirPath: archiveDirFor(projectRoot, config.archiveDir),
           rounds,

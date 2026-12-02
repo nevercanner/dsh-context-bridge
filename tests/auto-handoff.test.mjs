@@ -287,7 +287,7 @@ test('lastSkip 在成功交接后被清掉', async () => {
   }
 })
 
-test('过了阈值每一轮都是候选，不会因为某一轮失败就永久哑掉', async () => {
+test('同一会话成功交接一次后不再重复交接（后续轮只补做「移出活跃列表」）', async () => {
   const dir = await projectWithConfig(15)
   try {
     const events = eventsOfRounds(22)
@@ -297,11 +297,62 @@ test('过了阈值每一轮都是候选，不会因为某一轮失败就永久�
     const session21 = { id: 'session-many', snapshotEvents: () => events.slice(0, eventsOfRounds(21).length) }
     await auto.check(session21)
     assert.equal(created.length, 1)
-    // 同一会话继续到 22 轮（lastAttempt 记录的是 21）
+    // 同一会话继续到 22 轮：不允许再建第二个新会话（旧会话已经交接走了）
     const session22 = { id: 'session-many', snapshotEvents: () => events }
     await auto.check(session22)
-    assert.equal(created.length, 2, '22 轮应该再交一次，而不是因为「已经交过」哑掉')
+    assert.equal(created.length, 1, '已经交接过的会话不该再新建会话（否则一次会话裂成三条）')
+    assert.match(auto.lastSkip.get('session-many').reason, /already handed off/)
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
+})
+
+// ── v0.5.0：轮次口径（roundsMode）与「别掐断进行中的轮」────────────────
+import { countUserTurns, hasRunningTurn } from '../src/rounds.js'
+
+/** 造「一个用户请求烧掉多轮」的事件：只有第 1、15 轮是真人说的，其余是评审 steer。 */
+function eventsWithMachineSteers() {
+  const events = []
+  for (let turn = 1; turn <= 15; turn += 1) {
+    events.push({ type: 'turn/start', data: { turn } })
+    events.push({
+      type: 'user/message',
+      data: {
+        content: [{ type: 'text', text: turn === 1 ? '测试热重载' : `An independent review model scored your previous reply ${turn}0/100` }],
+        source: { kind: turn === 1 ? 'user' : 'plugin:dsh-answer-reviewer' },
+      },
+    })
+    events.push({
+      type: 'assistant/message',
+      data: { turn, message: { role: 'assistant', content: [{ type: 'text', text: `第 ${turn} 轮的回答` }] } },
+    })
+    events.push({ type: 'turn/end', data: { turn, reason: { kind: 'completed' } } })
+  }
+  return events
+}
+
+test('countUserTurns 只数含真人消息的轮（评审 steer 不吃轮次）', () => {
+  const events = eventsWithMachineSteers()
+  assert.equal(countTurns(events), 15)
+  assert.equal(countUserTurns(events), 1)
+})
+
+test('roundsMode: "user" 时同一份 15 turn 日志不算到阈值，turn 口径才算', async () => {
+  const dir = await projectWithConfig(15, { roundsMode: 'user' })
+  try {
+    const events = eventsWithMachineSteers()
+    const { ctx, created } = liveCtx({ dir, events })
+    const auto = createAutoHandoff({ ctx, logger: ctx.get('logger'), inFlight: new Set(), randomUUID: () => 'u1' })
+    await auto.check({ id: 'session-u', snapshotEvents: () => events })
+    assert.equal(created.length, 0, '15 个 turn 但只有 1 轮真人对话，不该交接')
+    assert.match(auto.lastSkip.get('session-u').reason, /rounds 1 < threshold 15/)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('hasRunningTurn 识别「已开始未收尾」的轮', () => {
+  const finished = eventsOfRounds(3)
+  assert.equal(hasRunningTurn(finished), false)
+  assert.equal(hasRunningTurn([...finished, { type: 'turn/start', data: { turn: 4 } }]), true)
 })
