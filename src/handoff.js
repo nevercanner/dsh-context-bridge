@@ -449,7 +449,7 @@ export function buildHandoff(input) {
     turnCount = 0,
     todoLimit = 8,
     budget = DEFAULT_DOC_BUDGET,
-    docTitle = '交接文档',
+    docTitle = 'session',
     conclusion = undefined,
   } = input ?? {}
 
@@ -476,15 +476,34 @@ export function buildHandoff(input) {
   const name = String(projectRoot).split(/[\\/]/).filter(Boolean).pop() ?? ''
   const lines = []
 
-  // 抬头可关（配置 docTitle: ""）：它对读者只是标题，唯一作用是让下一份交接
-  // 认出「上一轮要求」本身是一份交接文档（见 isHandoffDocument，已不依赖它）。
-  const heading = typeof docTitle === 'string' ? docTitle.trim() : ''
+  // 抬头全区（三种写法）：
+  //   · 'session'（默认）：直接用**原会话的名字** —— 侧边栏手动名（busName）优先，
+  //     其次会话标题。两个都没有就不输出抬头（读者已经知道这是交接来的，不需要
+  //     一句「# 交接文档」来提示）。
+  //   · 空字符串 / false：不输出抬头。
+  //   · 其它文本：`# <文本>：<项目名>`。
+  // 抬头对逻辑零依赖：isHandoffDocument 认归档指针与小节结构，不认这一行。
+  const titleSpec = docTitle === undefined ? 'session' : docTitle
+  let heading = ''
+  let headingFromTitle = false
+  if (typeof titleSpec === 'string') {
+    const raw = titleSpec.trim()
+    if (raw === 'session') {
+      const own = oneLine(busName) || oneLine(title)
+      if (own !== '') {
+        heading = clip(own, 80)
+        headingFromTitle = oneLine(title) === heading
+      }
+    } else if (raw !== '') {
+      heading = `${raw}${name === '' ? '' : `：${name}`}`
+    }
+  }
   if (heading !== '') {
-    lines.push(`# ${heading}${name === '' ? '' : `：${name}`}`)
+    lines.push(`# ${heading}`)
     lines.push('')
   }
   const origin = []
-  if (title !== '') origin.push(`来自会话「${clip(oneLine(title), 60)}」`)
+  if (title !== '' && !headingFromTitle) origin.push(`来自会话「${clip(oneLine(title), 60)}」`)
   if (sourceSessionId !== '') origin.push(`\`${sourceSessionId}\``)
   if (busName !== '') origin.push(`总线名 \`${busName}\``)
   if (origin.length > 0) {

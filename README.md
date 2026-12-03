@@ -68,6 +68,7 @@ pointer line — details are delegated to the archive file:
 
 | Section | Content | Source |
 |---|---|---|
+| heading | by default **the source session's own name** (manual sidebar title first, then the session title); no heading at all when the session has no name — see `docTitle` |
 | header | source title/id, bus name, **archive file path**, scale (turns / events) | archive result |
 | **previous conclusion (verbatim · complete)** | the assistant's **final reply** of the triggering round, unsummarised (budget = 50% of the doc budget, max 2400 chars); sits right after the pinned request so the new session continues instead of redoing finished work | last `assistant/message` (reasoning stripped) |
 | one-line summary | the in-progress todo, else the user's last request | `todo/write` / `user/message` / local or model digest |
@@ -152,7 +153,7 @@ count (otherwise every session would register a name the user never chose).
   "recentTurns": 3,
   "docBudget": 3000,
   "roundsMode": "turn",
-  "docTitle": "交接文档",
+  "docTitle": "session",
   "summarizer": { "mode": "local", "timeoutMs": 12000 },
   "openNewSession": true
 }
@@ -168,7 +169,7 @@ count (otherwise every session would register a name the user never chose).
 | `recentTurns` | `3` | turns summarised into the document |
 | `docBudget` | `3000` | body character budget (400–30000); when exceeded the "recent turns" section is dropped first, then the text is hard-truncated |
 | `roundsMode` | `"turn"` | `turn` = host rounds (review retries and interrupted turns count); `user` = only rounds containing a **human** message (`source.kind === "user"`; plugin-injected reviews and time snapshots do not count) |
-| `docTitle` | `"交接文档"` | heading `# 交接文档：<project>`. Set `""`/`false` to omit the heading entirely (detection still works via the archive pointer and section structure) |
+| `docTitle` | `"session"` | heading. `session` = the **source session's name** (manual title first, then session title; omitted when there is none); `""`/`false` = no heading; any other text = `# <text>：<project>` |
 | `summarizer` | `{mode:"local"}` | `local` = deterministic rule-based compression; `llm` = one extra model call to phrase the digest, bounded by `timeoutMs` and silently falling back to `local` on timeout/error |
 | `openNewSession` | `true` | navigate the UI to the new session after it is created |
 

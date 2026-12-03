@@ -92,7 +92,9 @@ test('buildHandoff 产出包含关键小节且摘要排在事实之前', () => {
     currentEvents: events,
     todoLimit: 8,
   })
-  assert.ok(text.includes('# 交接文档：demo'))
+  // 抬头默认直接用原会话名（这里 busName='管线维护'），不再是「# 交接文档：项目名」
+  assert.ok(text.startsWith('# 管线维护'), text.slice(0, 80))
+  assert.ok(!text.includes('# 交接文档'))
   // 新的骨架：一句话主线在最前，事实/要求在后（新会话读第一屏就该知道在干嘛）
   assert.ok(text.includes('## 一句话'))
   assert.ok(text.includes('## 下一步'))
@@ -274,7 +276,32 @@ test('buildHandoff 把上一轮结论逐字带过去（不再只有 240 字摘�
   assert.ok(text.indexOf('## 最后一轮要求') < text.indexOf('## 上一轮结论'))
 })
 
-test('docTitle 为空时不输出「# 交接文档」抬头，且仍能被认成交接文档', () => {
+test('抬头默认就是原会话名；没有名字时不输出抬头；也可自定义', () => {
+  const base = {
+    projectRoot: 'D:/deepseek',
+    currentEvents: reviewEvents,
+    lastRequestRaw: lastUserRequest(reviewEvents),
+    conclusion: lastAssistantConclusion(reviewEvents),
+    archivePath: 'D:/deepseek/.dsh-archive/session-x.json',
+    eventCount: 6,
+    turnCount: 15,
+  }
+  // 侧边栏手动名优先
+  const named = buildHandoff({ ...base, busName: '管线维护' })
+  assert.ok(named.startsWith('# 管线维护\n'), named.slice(0, 60))
+  // 只有会话标题时用标题，且不再重复「来自会话「…」」
+  const titled = buildHandoff({ ...base, title: '修热重载崩溃' })
+  assert.ok(titled.startsWith('# 修热重载崩溃\n'), titled.slice(0, 60))
+  assert.ok(!titled.includes('来自会话「修热重载崩溃」'), '抬头已用标题，不再重复一行')
+  // 什么名字都没有：不输出抬头，也不塞「# 交接文档」
+  const bare = buildHandoff({ ...base })
+  assert.ok(!bare.startsWith('#'), bare.slice(0, 60))
+  // 自定义文本仍按 `# <文本>：<项目名>` 渲染
+  const custom = buildHandoff({ ...base, docTitle: '交接单' })
+  assert.ok(custom.startsWith('# 交接单：deepseek'), custom.slice(0, 60))
+})
+
+test('docTitle 为空时不输出任何抬头，且仍能被认成交接文档', () => {
   const text = buildHandoff({
     projectRoot: 'D:\deepseek',
     docTitle: '',
@@ -285,7 +312,7 @@ test('docTitle 为空时不输出「# 交接文档」抬头，且仍能被认成
     eventCount: 6,
     turnCount: 15,
   })
-  assert.ok(!text.startsWith('# 交接文档'))
+  assert.ok(!text.startsWith('#'), text.slice(0, 40))
   assert.ok(text.includes('## 最后一轮要求（原文 · 照做）'))
   assert.ok(text.includes('旧上下文已完整归档'))
 })
