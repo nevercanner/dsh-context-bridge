@@ -1,4 +1,4 @@
-import test from 'node:test'
+import test, { after } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtemp, rm, writeFile, readdir } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -6,6 +6,13 @@ import { tmpdir } from 'node:os'
 import { readContextArchive, writeContextArchive, archiveDirFor, archivePayload } from '../src/archive.js'
 import { countTurns, shouldAutoHandoff, DEFAULT_HANDOFF_ROUNDS } from '../src/rounds.js'
 import { createAutoHandoff, triggerMessage } from '../src/auto-handoff.js'
+
+const handoffDir = await mkdtemp(join(tmpdir(), 'bridge-handoff-auto-'))
+process.env.DSH_CONTEXT_BRIDGE_HANDOFF_DIR = handoffDir
+delete process.env.DSH_CONTEXT_BRIDGE_HANDOFF_FILE_NAME
+after(async () => {
+  await rm(handoffDir, { recursive: true, force: true })
+})
 
 /** 造 N 轮事件（每轮：turn/start → user/message → assistant/message → turn/end）。 */
 function eventsOfRounds(rounds) {

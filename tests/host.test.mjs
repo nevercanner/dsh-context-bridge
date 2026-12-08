@@ -1,10 +1,20 @@
-import test from 'node:test'
+import test, { after } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises'
+import { mkdtemp, mkdir, writeFile, rm, readFile, readdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { makeSessionId, runHandoff, seedAndWake } from '../src/handoff-host.js'
 import { readNames } from '../src/bus-names.js'
+import { readHandoffRecords } from '../src/handoff-file.js'
+
+// 交接提示词文件默认写到 ~/.dsh/dsh-context-bridge/handoffs；测试必须指到
+// 临时目录，否则每跑一次测试就往用户 home 里丢一堆 handoff-*.md。
+const handoffDir = await mkdtemp(join(tmpdir(), 'bridge-handoff-'))
+process.env.DSH_CONTEXT_BRIDGE_HANDOFF_DIR = handoffDir
+delete process.env.DSH_CONTEXT_BRIDGE_HANDOFF_FILE_NAME
+after(async () => {
+  await rm(handoffDir, { recursive: true, force: true })
+})
 
 /** 一个最小可用的假宿主 ctx：只实现本插件真会用到的那几个服务。 */
 function fakeCtx(overrides = {}) {

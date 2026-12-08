@@ -52,6 +52,9 @@ function fakeReq({ method = 'GET', url = '/', body } = {}) {
 
 async function main() {
   const dir = await mkdtemp(join(tmpdir(), 'bridge-verify-'))
+  // 交接提示词文件落到临时目录（不污染 ~/.dsh），顺便验证这一步真的写了盘。
+  const handoffDir = join(dir, 'handoffs')
+  process.env.DSH_CONTEXT_BRIDGE_HANDOFF_DIR = handoffDir
   const routes = new Map()
   const listeners = new Map()
   const disposers = []
@@ -215,6 +218,18 @@ async function main() {
   const autoArchives = archiveFiles.filter((name) => String(name).startsWith('session-auto-'))
   check('归档目录生成了本次交接的 JSON', autoArchives.length === 1, `实际 ${JSON.stringify(archiveFiles)}`)
   check('归档文件名带源会话 id', autoArchives.length === 1, String(archiveFiles[0]))
+
+  let promptFiles = []
+  try {
+    promptFiles = (await readdir(handoffDir)).filter((name) => String(name).endsWith('.md'))
+  } catch {
+    promptFiles = []
+  }
+  check('交接提示词文件落盘（带时间戳与会话标识）', promptFiles.length >= 1, `实际 ${JSON.stringify(promptFiles)}`)
+  check('交接提示词文件名含时间戳', /^handoff-\d{8}-\d{6}-/.test(String(promptFiles[0])), String(promptFiles[0]))
+  check('日志里有交接提示词文件的绝对路径',
+    logs.some(([level, line]) => level === 'info' && String(line).includes('交接提示词已生成') && String(line).includes(handoffDir)),
+    JSON.stringify(logs.slice(-3)))
 
   console.log('6) 路由拒绝错误方法')
   const res3 = fakeRes()

@@ -63,17 +63,25 @@ function userMessage(text) {
 }
 
 /**
- * 调一次模型，拿结构化摘要。
+ * 调一次模型，拿一段纯文本。失败一律返回 undefined —— 由调用方决定回退什么。
+ *
+ * 摘要层和交接提示词层共用这一条通道，不各自建 LLM 客户端：两处的
+ * prepareCall / stream / 超时 / abort / 防 unhandledRejection 逻辑完全一样，
+ * 差的只是 prompt 与 sessionId。
  *
  * @param {object} ctx 宿主 context
  * @param {object} input
  * @param {object} input.route { provider, model, reasoningEffort? }
- * @param {object} input.material 交给 {@link promptMaterial} 的那份事实
+ * @param {string} input.prompt 系统侧指令（真正发出去的是 `prompt + material`）
+ * @param {object|string} input.material 事实对象（走 {@link promptMaterial} 压缩）或已拼好的文本
  * @param {number} [input.timeoutMs]
+ * @param {string} [input.sessionId] 模型侧会话标识，默认摘要通道
+ * @param {string} [input.warnMessage] 失败留痕的前半句
+ * @param {string} [input.timeoutLabel] 超时文案里的动作名
  * @param {Function} [input.logger] logger.warn 用于失败留痕
- * @returns {Promise<{headline:string,bullets:string[],next:string[],guard:string[],source:'llm'}|undefined>}
+ * @returns {Promise<string|undefined>}
  */
-export async function modelDigest(ctx, input) {
+export async function modelText(ctx, input) {
   const route = input?.route
   if (route === undefined || route === null || route.provider === '' || route.model === '') return undefined
   const llm = resolve(ctx, 'llm')
@@ -84,8 +92,18 @@ export async function modelDigest(ctx, input) {
     return undefined
   }
 
-  const material = promptMaterial(input.material)
-  if (material.trim() === '') return undefined
+  const material = typeof input.material === 'string' ? input.material : promptMaterial(input.material)
+  if (typeof material !== 'string' || material.trim() === '') return undefined
+  const prompt = typeof input.prompt === 'string' && input.prompt.trim() !== '' ? input.prompt : DIGEST_PROMPT
+  const sessionId = typeof input.sessionId === 'string' && input.sessionId !== ''
+    ? input.sessionId
+    : 'dsh-context-bridge-summary'
+  const warnMessage = typeof input.warnMessage === 'string' && input.warnMessage !== ''
+    ? input.warnMessage
+    : '模型摘要失败，回退本地摘要'
+  const timeoutLabel = typeof input.timeoutLabel === 'string' && input.timeoutLabel !== ''
+    ? input.timeoutLabel
+    : '摘要'
   const timeoutMs = Number.isFinite(input.timeoutMs) && input.timeoutMs > 0
     ? input.timeoutMs
     : DEFAULT_SUMMARY_TIMEOUT_MS
@@ -95,7 +113,7 @@ export async function modelDigest(ctx, input) {
     const timeout = new Promise((_, reject) => {
       timer = setTimeout(() => {
         controller.abort()
-        reject(new Error(`摘要超时（${timeoutMs}ms）`))
+        reject(new Error(`${timeoutLabel}超时（${timeoutMs}ms）`))
       }, timeoutMs)
       timer.unref?.()
     })
@@ -111,8 +129,8 @@ export async function modelDigest(ctx, input) {
       }
       const request = {
         ...(prepared === undefined ? config : prepared.config),
-        messages: [userMessage(`${DIGEST_PROMPT}\n\n${material}`)],
-        sessionId: 'dsh-context-bridge-summary',
+        messages: [userMessage(`${prompt}\n\n${material}`)],
+        sessionId,
         signal: controller.signal,
       }
       const stream = prepared !== undefined && typeof prepared.stream === 'function'
@@ -127,11 +145,28 @@ export async function modelDigest(ctx, input) {
     // race 超时后 run 仍在跑：补一个 catch，避免它后来的 rejection 变成
     // unhandledRejection 把宿主进程记一笔（abort 之后它基本都会 reject）
     run.catch(() => {})
-    return parseDigest(text)
+    return text
   } catch (error) {
-    input?.logger?.warn?.(`[dsh-context-bridge] 模型摘要失败，回退本地摘要：${String(error)}`)
+    input?.logger?.warn?.(`[dsh-context-bridge] ${warnMessage}：${String(error)}`)
     return undefined
   } finally {
     if (timer !== undefined) clearTimeout(timer)
   }
+}
+
+/**
+ * 调一次模型，拿结构化摘要。
+ *
+ * @param {object} ctx 宿主 context
+ * @param {object} input
+ * @param {object} input.route { provider, model, reasoningEffort? }
+ * @param {object} input.material 交给 {@link promptMaterial} 的那份事实
+ * @param {number} [input.timeoutMs]
+ * @param {Function} [input.logger] logger.warn 用于失败留痕
+ * @returns {Promise<{headline:string,bullets:string[],next:string[],guard:string[],source:'llm'}|undefined>}
+ */
+export async function modelDigest(ctx, input) {
+  const text = await modelText(ctx, { ...input, prompt: DIGEST_PROMPT })
+  if (text === undefined) return undefined
+  return parseDigest(text)
 }

@@ -93,6 +93,8 @@ v0.3.0 起：轮次由 `turn/start` 推出（`turnMap`），用户消息按当�
   "autoHandoff": true,
   "handoffRounds": 15,
   "archiveDir": ".dsh-archive",
+  "handoffDir": "",
+  "handoffFileName": "",
   "todoLimit": 8,
   "recentTurns": 3,
   "docBudget": 3000,
@@ -109,6 +111,8 @@ v0.3.0 起：轮次由 `turn/start` 推出（`turnMap`），用户消息按当�
 | `autoHandoff` | `true` | `false` = 只保留手动触发 |
 | `handoffRounds` | `15` | 跑到第几轮强制交接（1–500）；**每次判断前重读，改完下一轮生效** |
 | `archiveDir` | `.dsh-archive` | 归档目录，相对项目根；也可给绝对路径 |
+| `handoffDir` | `""` | 交接提示词文件目录；空 = 环境变量 `DSH_CONTEXT_BRIDGE_HANDOFF_DIR`，再空 = `~/.dsh/dsh-context-bridge/handoffs`。可绝对路径，也可相对项目根 |
+| `handoffFileName` | `""` | 提示词文件命名模板；空 = 环境变量 `DSH_CONTEXT_BRIDGE_HANDOFF_FILE_NAME`，再空 = `handoff-{stamp}-{sessionId8}.md`。**必须保留 `{stamp}` 与 `{sessionId8}`** |
 | `todoLimit` | `8` | 文档里最多列几条待办 |
 | `recentTurns` | `3` | 总结最近几轮 |
 | `docBudget` | `3000` | 交接文档正文字数预算（400–30000）；超了先砍「最近几轮」整节 |
@@ -118,6 +122,35 @@ v0.3.0 起：轮次由 `turn/start` 推出（`turnMap`），用户消息按当�
 | `openNewSession` | `true` | 交接后把界面切到新会话 |
 
 改配置不需要重启：每次 `turn/end` 判断前都会重新读这个文件。
+
+## 交接提示词文件
+
+交接不再只是把上下文原样传下去。**在投递交接文档之前**多了一步：用一次模型调用，
+把「最后一轮用户要求 + 这轮已经得出的结论」写成一份提示词文件落到磁盘，交接文档里
+带上这份文件的绝对路径，直接能定位。
+
+不管模型返回什么，这四节一定齐：
+
+`# 交接提示词` / `## 最后一轮要求`（最后一轮 user 消息原文，包在围栏里，一字不改）/
+`## 已达成结论`（只写已确认的事实）/ `## 未完成 / 约束`（待办与硬约束）/
+`## 下一步起始提示词`（可直接粘进新会话的一段话）。
+模型输出认不出小节时，那段文字保留在「已达成结论」里，缺的节用本地摘要补齐 ——
+不丢内容，也不留空节。
+
+| | |
+|---|---|
+| 目录 | `<项目>/.dsh-bridge.json` 里的 `handoffDir`；空 → 环境变量 `DSH_CONTEXT_BRIDGE_HANDOFF_DIR` → `~/.dsh/dsh-context-bridge/handoffs`（`os.homedir()` 拼出来，没有写死用户名） |
+| 命名 | `handoffFileName`，默认 `handoff-{stamp}-{sessionId8}.md`；`{stamp}` = 本地时间 `YYYYMMDD-HHMMSS`，`{sessionId8}` = 会话 id 去掉 `session-` 前缀后前 8 位 |
+| 模板校验 | 缺任一占位符，或含 `/`、`\`、`..` → 告警 + 退回默认模板（`status()` 里 `handoffFileNameSource: "fallback"`） |
+| 覆盖 | 从不覆盖。同一秒内第二次交接 → `…-2.md`、`…-3.md` |
+| 落盘 | 目录不存在先 `mkdir({recursive:true})`，然后写 `<name>.tmp` 再 `rename`（原子写，不会留下半截文件） |
+| 路径回写 | ① 文档里 `## 交接提示词文件` 一节（绝对路径 + 来源 `llm`/`local` + 字节数）；② 同目录 `handoffs.jsonl` 台账；③ 插件日志 `[dsh-context-bridge] 交接提示词已生成：<绝对路径>（来源：llm，1234 bytes）` |
+| 失败 | fail-open：目录不可写、模型超时或报错 → 只留一条 warn，交接照常继续；没有模型服务时用本地摘要拼装，文件照样生成 |
+| 权限 | DSH 进程要对那个目录有**写 + rename** 权限。只读目录、盘满、路径其实是个文件，都只告警，不崩 |
+
+`status()` 还会给出 `handoffDirPath`、`handoffDirSource`（`config`/`env`/`default`）、
+`handoffFileNameTemplate`、`handoffFileNameExample`，以及 `handoffLastFile`（从台账读回的最近一次路径）
+—— 不触发交接也能知道下一个文件会落在哪，也能查到上一个。
 
 ## 界面
 

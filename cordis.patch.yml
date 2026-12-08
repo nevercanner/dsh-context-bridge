@@ -6,3 +6,7 @@
         # 项目开关与阈值见 <项目>/.dsh-bridge.json（每次判断前重读，改值下一轮生效，不用重启）。
         # 未声明 inject：服务一律 ctx.get 兜底，只挂两条 HTTP 路由 + 一个 session/event 监听。
         enabled: true
+        # 交接提示词文件（v0.7.0）：目录与命名模板配在 <项目>/.dsh-bridge.json 的
+        # handoffDir / handoffFileName；留空则看环境变量
+        # DSH_CONTEXT_BRIDGE_HANDOFF_DIR / DSH_CONTEXT_BRIDGE_HANDOFF_FILE_NAME，
+        # 再留空则 ~/.dsh/dsh-context-bridge/handoffs 与 handoff-{stamp}-{sessionId8}.md。

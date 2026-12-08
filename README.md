@@ -149,6 +149,8 @@ count (otherwise every session would register a name the user never chose).
   "autoHandoff": true,
   "handoffRounds": 15,
   "archiveDir": ".dsh-archive",
+  "handoffDir": "",
+  "handoffFileName": "",
   "todoLimit": 8,
   "recentTurns": 3,
   "docBudget": 3000,
@@ -165,6 +167,8 @@ count (otherwise every session would register a name the user never chose).
 | `autoHandoff` | `true` | `false` keeps manual triggering only |
 | `handoffRounds` | `15` | hand off at this round (1–500); **re-read before every decision, so a change applies on the next turn** |
 | `archiveDir` | `.dsh-archive` | archive directory, relative to the project root or absolute |
+| `handoffDir` | `""` | directory for the generated prompt files; empty = env `DSH_CONTEXT_BRIDGE_HANDOFF_DIR`, then `~/.dsh/dsh-context-bridge/handoffs`. Absolute, or relative to the project root |
+| `handoffFileName` | `""` | name template for prompt files; empty = env `DSH_CONTEXT_BRIDGE_HANDOFF_FILE_NAME`, then `handoff-{stamp}-{sessionId8}.md`. Must keep both `{stamp}` and `{sessionId8}` |
 | `todoLimit` | `8` | todos listed in the document |
 | `recentTurns` | `3` | turns summarised into the document |
 | `docBudget` | `3000` | body character budget (400–30000); when exceeded the "recent turns" section is dropped first, then the text is hard-truncated |
@@ -175,6 +179,40 @@ count (otherwise every session would register a name the user never chose).
 
 No restart is needed after a config change: the file is re-read before every
 `turn/end` decision.
+
+## Handoff prompt file
+
+Handing off used to forward context as-is. It now adds one step **before the
+document is delivered**: one model call turns *the last user request plus the
+conclusions already reached* into a prompt file on disk, and the handoff document
+carries that absolute path so you can open it directly.
+
+Four sections are always present, whatever the model returns:
+
+`# 交接提示词` / `## 最后一轮要求` (the last user message verbatim, inside a
+fence, never rewritten) / `## 已达成结论` (only confirmed facts) /
+`## 未完成 / 约束` (todos and hard constraints) /
+`## 下一步起始提示词` (a block you can paste straight into the new session).
+If the model answers with no recognisable sections, that text is kept under
+"conclusions" and the missing parts are filled from the local digest — nothing is
+discarded, no section is left empty.
+
+| | |
+|---|---|
+| Directory | `handoffDir` in `<project>/.dsh-bridge.json`; empty → env `DSH_CONTEXT_BRIDGE_HANDOFF_DIR` → `~/.dsh/dsh-context-bridge/handoffs` (built from `os.homedir()`) |
+| Name | `handoffFileName`, default `handoff-{stamp}-{sessionId8}.md`; `{stamp}` = local `YYYYMMDD-HHMMSS`, `{sessionId8}` = session id without its `session-` prefix, 8 chars |
+| Template guard | missing either placeholder, or containing `/`, `\` or `..` → warning + default template (`status()` shows `handoffFileNameSource: "fallback"`) |
+| Overwrites | never; the same name in the same second becomes `…-2.md`, `…-3.md` |
+| Write | `mkdir({recursive:true})` when the directory is missing, then `write <name>.tmp` + `rename` (atomic, no half files) |
+| Path back | `## 交接提示词文件` in the document (absolute path, source `llm`/`local`, bytes), the `handoffs.jsonl` ledger next to the files, and the plugin log: `[dsh-context-bridge] 交接提示词已生成：<abs path>（来源：llm，1234 bytes）` |
+| Failure | fail-open: unwritable directory, model timeout or model error → one warning, the handoff still runs; with no model service the file is assembled locally |
+| Permissions | the DSH process needs write **and rename** in that directory. Read-only dir, full disk, or a path that is a file all produce a warning, never a crash |
+
+`status()` also reports `handoffDirPath`, `handoffDirSource`
+(`config`/`env`/`default`), `handoffFileNameTemplate`, `handoffFileNameExample`
+and `handoffLastFile` (the newest path read back from the ledger), so you can see
+where the next file will land — and what the last one was — without triggering a
+handoff.
 
 ## UI
 

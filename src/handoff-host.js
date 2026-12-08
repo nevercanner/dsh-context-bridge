@@ -37,6 +37,7 @@ import {
 import { localDigest, promptMaterial } from './digest.js'
 import { salientFacts } from './salient.js'
 import { modelDigest } from './summarizer.js'
+import { generateHandoffPromptFile, handoffFileSection } from './handoff-prompt.js'
 import { countTurns, hasRunningTurn } from './rounds.js'
 import { writeContextArchive } from './archive.js'
 import { resolve } from './ctx-services.js'
@@ -423,6 +424,9 @@ export async function archiveOldSession(ctx, sessionId) {
  *      不建新会话、不登记总线、旧会话原样继续跑（验收要求 4）。
  *   2. 归档成功后建新会话。建会话失败时归档文件保留（旧上下文没丢，可以人工恢复）。
  *   3. 总线登记用**侧边栏手动名**，没有就回退新会话 id（UUID）。
+ *   3.5 交接提示词文件：用一次模型调用把「最后一轮要求 + 已达成结论」写成
+ *      Markdown 落盘（每次交接一个新文件），路径追加进交接文档末尾并写台账。
+ *      这一步 fail-open：模型超时、目录不可写都只 warn，文档照原样投递。
  *   4. 交接文档走 followup 投递（不能当 seed：surface 首家必须留给 system/message）。
  *   5. 最后把旧会话从活跃列表归档（workspaceRegistry.archiveSession），
  *      失败只记 detail，不回滚 —— 新会话已经带着交接文档跑起来了，
@@ -436,7 +440,8 @@ export async function archiveOldSession(ctx, sessionId) {
  * @param {object} [input.config] 项目配置
  * @param {Function} [input.randomUUID] 便于测试注入
  * @returns {Promise<{ok:boolean, sessionId?:string, name?:string, text?:string, detail:string,
- *   aborted?:boolean, abortReason?:string, archiveFile?:string, archivedOldSession?:boolean}>}
+ *   aborted?:boolean, abortReason?:string, archiveFile?:string, archivedOldSession?:boolean,
+ *   promptFile?:string, promptFileSource?:string}>}
  */
 export async function runHandoff(ctx, input) {
   const { sourceSessionId, agent, config = {}, randomUUID } = input
@@ -501,7 +506,7 @@ export async function runHandoff(ctx, input) {
       route: resolveAgentOptions(ctx, agent),
       material,
       timeoutMs: config.summarizer.timeoutMs,
-      logger: ctx?.logger,
+      logger: resolve(ctx, 'logger'),
     })
     if (fromModel !== undefined) {
       // 合并而不是替换：模型没给出来的块（比如 next 为空）沿用本地摘要，
@@ -519,7 +524,7 @@ export async function runHandoff(ctx, input) {
     }
   }
 
-  const text = buildHandoff({
+  let text = buildHandoff({
     ...facts,
     digest,
     todoLimit: config.todoLimit ?? 8,
@@ -574,10 +579,34 @@ export async function runHandoff(ctx, input) {
     manualName,
   })
 
-  // ── 3) 投递交接文档 ────────────────────────────────────────────────
+  // ── 3) 交接提示词文件：模型生成 → 原子落盘 → 路径回写（fail-open）───────
+  // 这一步只往交接文档里**追加**一个可独立阅读的入口，不改文档结构、不改触发时机。
+  // 生成成功就把文件绝对路径写进文档末尾（新会话读到的第一段文字里就有它），
+  // 同时写进项目台账并打一条 info 日志；生成失败（模型超时/目录不可写）只 warn，
+  // 下面的 seedAndWake 照原样跑 —— 交接永远有产物。
+  const promptFile = await generateHandoffPromptFile(ctx, {
+    facts,
+    digest,
+    route,
+    config,
+    projectRoot,
+    sourceSessionId,
+    newSessionId: id,
+    archivePath: archive.file,
+    logger: resolve(ctx, 'logger'),
+  })
+  if (promptFile.ok === true && typeof promptFile.file === 'string') {
+    text = `${text.trimEnd()}\n\n${handoffFileSection(promptFile.file, {
+      source: promptFile.source,
+      bytes: promptFile.bytes,
+      ledger: promptFile.ledger,
+    })}\n`
+  }
+
+  // ── 4) 投递交接文档 ────────────────────────────────────────────────
   const seeded = await seedAndWake(ctx, { sessionId: id, text, name: registered.name ?? manualName })
 
-  // ── 4) 旧会话不再出现在活跃列表 ────────────────────────────────────
+  // ── 5) 旧会话不再出现在活跃列表 ────────────────────────────────────
   const hidden = await archiveOldSession(ctx, sourceSessionId)
 
   return {
@@ -588,12 +617,18 @@ export async function runHandoff(ctx, input) {
     archiveFile: archive.file,
     archiveBytes: archive.bytes,
     archivedOldSession: hidden.ok,
+    ...(promptFile.ok === true && typeof promptFile.file === 'string'
+      ? { promptFile: promptFile.file, promptFileSource: promptFile.source }
+      : {}),
     text,
     detail: [
       seeded.detail,
       registered.detail,
       hidden.detail,
       `旧上下文已归档：${archive.file}（${archive.bytes} 字节，${archive.eventCount} 条事件）`,
+      promptFile.ok === true && typeof promptFile.file === 'string'
+        ? `交接提示词文件：${promptFile.file}（${promptFile.source}，${promptFile.bytes} 字节）`
+        : '交接提示词文件未生成（原因见 warn 日志），交接文档照常投递',
       `交接文档：${text.length} 字，摘要来源 ${digestSource}`,
       route === undefined
         ? '⚠ 没有解析到模型路由：新会话需要先在界面里选一个模型再发消息，否则宿主会报 has no provider/model'

@@ -64,6 +64,19 @@ const DEFAULTS = {
    *     有 timeoutMs 上限，超时/报错静默回落 local。
    */
   summarizer: { mode: 'local', timeoutMs: 12000 },
+  /**
+   * 交接提示词文件的落盘目录。空 = 不配，由 handoff-file.js 依次看
+   * 环境变量 `DSH_CONTEXT_BRIDGE_HANDOFF_DIR`、常量默认
+   * `~/.dsh/dsh-context-bridge/handoffs`。相对路径按项目根解析。
+   */
+  handoffDir: '',
+  /**
+   * 交接提示词文件名模板。空 = 不配，走常量默认
+   * `handoff-{stamp}-{sessionId8}.md`（或环境变量
+   * `DSH_CONTEXT_BRIDGE_HANDOFF_FILE_NAME`）。模板必须保留 `{stamp}` 与
+   * `{sessionId8}`，否则退回默认并 warn。
+   */
+  handoffFileName: '',
 }
 
 export function normalizeRoot(value) {
@@ -111,6 +124,21 @@ function pickDocTitle(value) {
   return value.replace(/^#+\s*/, '').trim()
 }
 
+/**
+ * 可选路径：空 = 不配（继续看环境变量/常量默认），其余保留原写法。
+ * 这里**不**把它解析成绝对路径：项目根可能还没解析出来，交给 handoff-file.js。
+ */
+function pickOptionalPath(value) {
+  if (typeof value !== 'string') return ''
+  const raw = value.trim()
+  return raw === '.' ? '' : raw
+}
+
+/** 命名模板：空 = 不配；合法性（必须含 {stamp}/{sessionId8}）在写盘前校验。 */
+function pickTemplate(value) {
+  return typeof value === 'string' ? value.trim() : ''
+}
+
 /** 把磁盘上的原始配置规范化；坏文件一律按默认（开启）处理，绝不因为配置错就让插件抛。 */
 export function normalizeConfig(raw) {
   const source = raw !== null && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}
@@ -131,6 +159,9 @@ export function normalizeConfig(raw) {
     // 400 字以下文档承载不了任何有效信息，30000 字以上等于没压缩。
     docBudget: pickNumber(source.docBudget, DEFAULTS.docBudget, 400, 30000),
     summarizer: pickSummarizer(source.summarizer),
+    // 交接提示词文件：空值表示「继续看环境变量/常量默认」，不是禁用。
+    handoffDir: pickOptionalPath(source.handoffDir),
+    handoffFileName: pickTemplate(source.handoffFileName),
   }
 }
 

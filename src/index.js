@@ -10,6 +10,9 @@
  * 交接的动作固定为五步：归档旧上下文 → 建新会话 → 登记总线（侧边栏手动名，
  * 没有则回退 UUID）→ 投递交接文档 → 把旧会话从活跃列表归档。
  * 归档写盘失败时整体中止，不建会话、不登记总线，原会话继续跑。
+ * 投递之前还有一步「交接提示词文件」：用一次模型调用把最后一轮要求与已达成
+ * 结论写成 Markdown 落盘，路径追加进交接文档末尾（详见 handoff-prompt.js）。
+ * 这一步 fail-open：模型超时、目录不可写都只 warn，不影响上面的五步。
  *
  * 设计约束（来自 2026-11-09 的真实事故，仍然有效）：
  *   1. **不注册任何 DOM 兜底**。dsh-session-send 曾用 DOM 变更观察器扫描
@@ -27,6 +30,7 @@ import { runHandoff, resolveProjectRoot } from './handoff-host.js'
 import { readNames, nameOf, namesPathFor } from './bus-names.js'
 import { createAutoHandoff } from './auto-handoff.js'
 import { archiveDirFor } from './archive.js'
+import { describeHandoffStorage, fillHandoffFileName, latestHandoffRecord } from './handoff-file.js'
 import { countTurns } from './rounds.js'
 import { randomUUID } from 'node:crypto'
 
@@ -177,6 +181,9 @@ function routesFor(ctx, logger) {
         const config = await readProjectConfig(projectRoot)
         const names = await readNames(projectRoot)
         const busName = sessionId === '' ? undefined : nameOf(names, sessionId)
+        // 交接提示词文件的落点：配置 > 环境变量 > 默认，来源一起暴露，
+        // 这样「文件到底写到哪、为什么写到那」在面板上就能看懂。
+        const handoffStorage = describeHandoffStorage({ config, projectRoot })
         // 当前轮次：读活会话的内存快照；读不到就给 null（界面显示「—」，别拿假的 0 骗人）
         let rounds = null
         if (sessionId !== '') {
@@ -204,6 +211,16 @@ function routesFor(ctx, logger) {
           docTitle: config.docTitle,
           archiveDir: config.archiveDir,
           archiveDirPath: archiveDirFor(projectRoot, config.archiveDir),
+          // 交接提示词文件（v0.7.0 新增）
+          handoffDir: config.handoffDir,
+          handoffDirPath: handoffStorage.dir,
+          handoffDirSource: handoffStorage.dirSource,
+          handoffFileName: config.handoffFileName,
+          handoffFileNameTemplate: handoffStorage.template,
+          handoffFileNameSource: handoffStorage.templateSource,
+          handoffFileNameExample: fillHandoffFileName(handoffStorage.template, { sessionId: sessionId || 'session' }),
+          // 会话记录侧能读到的那一份：取台账最后一条（交接一结束就可读，不用翻宿主日志）
+          handoffLastFile: (await latestHandoffRecord(handoffStorage.dir))?.file ?? null,
           rounds,
           busName: busName ?? null,
           namesPath: namesPathFor(projectRoot),
