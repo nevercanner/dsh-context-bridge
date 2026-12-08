@@ -158,7 +158,7 @@ async function readBody(req) {
   }
 }
 
-function routesFor(ctx, logger) {
+export function routesFor(ctx, logger) {
   return [
     {
       method: 'GET',
@@ -186,6 +186,10 @@ function routesFor(ctx, logger) {
         const handoffStorage = describeHandoffStorage({ config, projectRoot })
         // 当前轮次：读活会话的内存快照；读不到就给 null（界面显示「—」，别拿假的 0 骗人）
         let rounds = null
+        // 本会话是不是交接产物：runHandoff 建会话时写进 meta.parentSession。
+        // 面板据此区分「交接后的新会话」与「交接前的源会话」—— 只给归档目录和提示词
+        // 文件路径，读者分不清现在看的是哪一侧的内容（用户实测痛点）。
+        let parentSession = ''
         if (sessionId !== '') {
           try {
             const liveAgent = get(ctx, 'agents')?.get?.(sessionId)
@@ -193,10 +197,22 @@ function routesFor(ctx, logger) {
               typeof liveAgent?.session?.snapshotEvents === 'function' ? liveAgent.session.snapshotEvents() : undefined
             const counted = countTurns(Array.isArray(snapshot) ? snapshot : [])
             if (counted > 0) rounds = counted
+            const meta = liveAgent?.session?.meta ?? liveAgent?.meta
+            parentSession = String(meta?.parentSession ?? '')
           } catch {
             // 状态面板不该因为这个 500
           }
         }
+        // 交接状态（时间锚点）：continued = 本会话由交接创建；armed = 自动交接待触发；
+        // idle = 手动。首屏第一行就答「这是交接前还是交接后」，不用翻归档目录猜。
+        let handoffState = 'idle'
+        if (parentSession !== '') handoffState = 'continued'
+        else if (config.autoHandoff === true && rounds !== null && rounds < config.handoffRounds) {
+          handoffState = 'armed'
+        }
+        // 会话记录侧能读到的那一份：取台账最后一条（交接一结束就可读，不用翻宿主日志）。
+        // `at` 一并带出：面板能写「上次交接：时间」，交接前/后的时间锚点就有了。
+        const lastHandoff = await latestHandoffRecord(handoffStorage.dir)
         return sendJson(res, 200, {
           enabled: config.enabled === true,
           status: describeConfig(config),
@@ -219,8 +235,13 @@ function routesFor(ctx, logger) {
           handoffFileNameTemplate: handoffStorage.template,
           handoffFileNameSource: handoffStorage.templateSource,
           handoffFileNameExample: fillHandoffFileName(handoffStorage.template, { sessionId: sessionId || 'session' }),
-          // 会话记录侧能读到的那一份：取台账最后一条（交接一结束就可读，不用翻宿主日志）
-          handoffLastFile: (await latestHandoffRecord(handoffStorage.dir))?.file ?? null,
+          // 会话记录侧能读到的那一份：交接一结束就可读，不用翻宿主日志；`at` 是时间锚点。
+          handoffLastFile: lastHandoff?.file ?? null,
+          handoffLastAt: lastHandoff?.at ?? null,
+          // 交接前/后的时间锚点（用户实测痛点：面板只看得到归档目录与提示词文件路径，
+          // 分不清现在看的是交接前的源会话内容，还是准备交接/已交接后的内容）。
+          parentSession: parentSession || null,
+          handoffState,
           rounds,
           busName: busName ?? null,
           namesPath: namesPathFor(projectRoot),

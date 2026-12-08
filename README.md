@@ -222,11 +222,16 @@ the new session treats "建议/待定" content as reference, not as fact.
 (`config`/`env`/`default`), `handoffFileNameTemplate`, `handoffFileNameExample`
 and `handoffLastFile` (the newest path read back from the ledger), so you can see
 where the next file will land — and what the last one was — without triggering a
-handoff.
+handoff. It also reports the temporal anchors `parentSession` (this session was
+created by a handoff), `handoffState` (`continued` / `armed` / `idle`) and
+`handoffLastAt` (when the last handoff happened), so the panel can answer
+「交接前还是交接后」on its first row instead of making you guess from the
+archive directory alone.
 
 ## UI
 
-- The session `…` menu row and a sidebar panel icon; the panel shows project /
+- The session `…` menu row and a sidebar panel icon; the panel shows
+  交接状态 (first row: continued / armed / idle + last handoff time) / project /
   switch / trigger mode / current round / archive dir / bus name.
 - Both are registered through the official slot registry. The client half has
   **no DOM-mutation observer, no manual container manipulation, no layout

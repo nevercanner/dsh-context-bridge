@@ -251,7 +251,19 @@ window.__ModuleLoader__.load({
       const threshold = body?.handoffRounds ?? 15
       const autoOn = body?.autoHandoff !== false
       const rounds = typeof body?.rounds === 'number' ? `${body.rounds} / ${threshold}` : `— / ${threshold}`
+      // 交接状态排第一行：用户实测痛点是「面板能看到交接内容，但分不清是交接前的
+      // 还是准备交接的」。时间锚点（父会话 / 还剩几轮 / 上次交接时间）直接给答案。
+      const handoffStateText = body?.parentSession
+        ? `交接后新会话（父会话 ${String(body.parentSession).slice(0, 8)}…）`
+        : body?.handoffState === 'armed'
+          ? `自动交接待触发：还剩 ${Math.max(0, threshold - (typeof body?.rounds === 'number' ? body.rounds : 0))} 轮`
+          : '手动（点按钮才交接）'
+      const stateRow = ['交接状态', handoffStateText]
+      if (body?.handoffLastAt) {
+        stateRow[1] += ` · 上次交接 ${String(body.handoffLastAt).slice(0, 16).replace('T', ' ')}`
+      }
       const rows = [
+        stateRow,
         ['项目', body?.projectName ?? '—'],
         ['开关', body?.status ?? (state.loading ? '读取中…' : '—')],
         ['触发', autoOn ? `自动：${threshold} 轮一轮（也可手动）` : '手动（点按钮才执行）'],

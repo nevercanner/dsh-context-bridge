@@ -158,10 +158,12 @@ v0.3.0 起：轮次由 `turn/start` 推出（`turnMap`），用户消息按当�
 `status()` 还会给出 `handoffDirPath`、`handoffDirSource`（`config`/`env`/`default`）、
 `handoffFileNameTemplate`、`handoffFileNameExample`，以及 `handoffLastFile`（从台账读回的最近一次路径）
 —— 不触发交接也能知道下一个文件会落在哪，也能查到上一个。
+另外给三个时间锚点：`parentSession`（本会话由交接创建）、`handoffState`（`continued`/`armed`/`idle`）、
+`handoffLastAt`（上次交接时间）—— 面板首行据此直接答「这是交接前还是交接后」，不用翻归档目录猜。
 
 ## 界面
 
-- 会话行 `…` 菜单里的一行，加侧栏一个面板图标；面板显示 项目 / 开关 / 触发方式 / 当前轮次 / 归档目录 / 总线名；
+- 会话行 `…` 菜单里的一行，加侧栏一个面板图标；面板首行是**交接状态**（交接后新会话 / 自动交接待触发还剩 N 轮 / 手动 + 上次交接时间），下面依次是 项目 / 开关 / 触发方式 / 当前轮次 / 归档目录 / 总线名；
 - 都走官方 slot 注册。Client 半**没有 DOM 变更观察器、不手动操纵宿主容器、不测量布局、不跑定时器** —— 由 `tests/client-safety.test.mjs` 静态扫描把关，任何一条重新出现，测试就失败。（姊妹插件 dsh-session-send 的菜单兜底曾造成「插入 → 重渲染」自激，打开模型菜单时锁死渲染主线程；本插件的结构让那个 bug 无法在这里复现。）
 
 ## 已知边界
