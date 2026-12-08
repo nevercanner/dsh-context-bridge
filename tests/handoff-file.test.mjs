@@ -322,11 +322,46 @@ test('generateHandoffPromptFile：本地回落时结论原文优先于摘要碎�
   assert.ok(!body.includes('改动集中在 src/index.ts'), '碎片不得出现在结论节')
 })
 
-test('HANDOFF_PROMPT_INSTRUCTION：含顺序约束、单一步骤与结论证据要求', () => {
+test('HANDOFF_PROMPT_INSTRUCTION：含顺序约束、单一步骤、结论证据要求、建议/事实分离、前置校验', () => {
   assert.ok(HANDOFF_PROMPT_INSTRUCTION.includes('先做 A，再做 B'), '必须写顺序约束，防跳步跑偏')
   assert.ok(HANDOFF_PROMPT_INSTRUCTION.includes('只给一个明确动作'), '下一步必须单一明确')
   assert.ok(HANDOFF_PROMPT_INSTRUCTION.includes('已经确认的事实'), '结论必须基于证据')
   assert.ok(HANDOFF_PROMPT_INSTRUCTION.includes('不要跳过 A 直接做 B'), '顺序约束要显式')
+  assert.ok(HANDOFF_PROMPT_INSTRUCTION.includes('建议 / 待定'), '建议与事实必须显式分开')
+  assert.ok(HANDOFF_PROMPT_INSTRUCTION.includes('前置校验'), '下一步必须前置校验')
+  assert.ok(HANDOFF_PROMPT_INSTRUCTION.includes('上一轮声称已落盘的产物'), '前置校验要核对落盘状态')
+})
+
+test('composeHandoffPrompt 本地回落：待办编号成步骤、下一步以前置校验开头', () => {
+  const text = composeHandoffPrompt({
+    facts: { ...FACTS, conclusion: '已确认：baseline 落盘。' },
+    digest: DIGEST,
+    model: { matched: 0, raw: '' },
+    now: new Date(2025, 0, 7, 15, 30, 12),
+  })
+  const todoIndex = text.indexOf(HANDOFF_PROMPT_SECTIONS.todo)
+  const nextIndex = text.indexOf(HANDOFF_PROMPT_SECTIONS.next)
+  const todoBlock = text.slice(todoIndex, nextIndex)
+  assert.ok(todoBlock.includes('待办（按顺序做，不要跳步'), '待办要标顺序')
+  assert.ok(todoBlock.includes('1. 补 token 过期测试'), '待办编号成步骤')
+  const nextBlock = text.slice(nextIndex)
+  assert.ok(nextBlock.includes('前置校验（动手前必做）'), '下一步以前置校验开头')
+  assert.ok(nextBlock.includes('核对上一轮声称已落盘的产物'), '前置校验要核对落盘状态')
+  assert.ok(nextBlock.indexOf('前置校验') < nextBlock.indexOf('接下来按顺序做'), '校验在前、动作在后')
+})
+
+test('composeHandoffPrompt 结论原文节带事实/建议混排标注', () => {
+  const text = composeHandoffPrompt({
+    facts: { ...FACTS, conclusion: '已确认：测试全绿。建议：可以把 chain 收窄。' },
+    digest: { headline: 'h', bullets: [], next: [], guard: [] },
+    model: { matched: 0, raw: '' },
+    now: new Date(2025, 0, 7, 15, 30, 12),
+  })
+  const doneIndex = text.indexOf(HANDOFF_PROMPT_SECTIONS.done)
+  const todoIndex = text.indexOf(HANDOFF_PROMPT_SECTIONS.todo)
+  const doneBlock = text.slice(doneIndex, todoIndex)
+  assert.ok(doneBlock.includes('事实与建议可能混排'), '必须显式标注混排')
+  assert.ok(doneBlock.includes('建议：可以把 chain 收窄'), '建议原文保留但带标注')
 })
 
 test('generateHandoffPromptFile：模型生成 → 落盘 → 台账 → info 日志', async () => {

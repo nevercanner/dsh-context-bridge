@@ -48,9 +48,9 @@ ${HANDOFF_PROMPT_SECTIONS.next}
 
 要求：
 - 「最后一轮要求」：把素材里【最后一轮用户要求·原文】一字不改地放进去；不总结、不润色、不翻译。
-- 「已达成结论」：3–6 条短句，只写**已经确认的事实**（确实改过的文件、确实跑过的命令与结果、素材里明确写下的决定）。素材里没有证据的推测不要放这里；不要把素材里的评审/讨论文字当成结论搬运。
-- 「未完成 / 约束」：待办清单 + 不能违反的限制（用户红线、环境限制、失败过的尝试）。如果存在**必须先落盘的前置产物**（比如某个脚本/基线文件），明确写「先做 A，再做 B；不要跳过 A 直接做 B」——这是防止新会话跳步跑偏的关键。
-- 「下一步起始提示词」：一整段可以直接粘到新会话输入框的话，包含目标、当前状态、**接下来 1–3 步（按顺序）**、验证方式，并说明旧上下文归档在哪。只给一个明确动作，不要给菜单。
+- 「已达成结论」：3–6 条短句，只写**已经确认的事实**（确实改过的文件、确实跑过的命令与结果、素材里明确写下的决定）。素材里没有证据的推测不要放这里；不要把素材里的评审/讨论文字当成结论搬运。素材里带「建议 / 待定 / 值得考虑 / 可以考虑」字样的内容**一律不进本节**，放进「未完成 / 约束」——本节只留事实，建议与待定项必须显式分开，否则新会话会把建议当事实接着写。
+- 「未完成 / 约束」：待办清单 + 不能违反的限制（用户红线、环境限制、失败过的尝试）。如果存在**必须先落盘的前置产物**（比如某个脚本/基线文件），明确写「先做 A，再做 B；不要跳过 A 直接做 B」——这是防止新会话跳步跑偏的关键。待办按顺序列成 1. 2. 3.，不许并列成菜单。
+- 「下一步起始提示词」：一整段可以直接粘到新会话输入框的话，**第一句必须是前置校验**：动手前先核对 git status、项目测试、以及上一轮声称已落盘的产物是否真的存在（必要时读归档确认状态），核对通过后再动手。之后写目标、当前状态、**接下来 1–3 步（按顺序）**、验证方式，并说明旧上下文归档在哪。只给一个明确动作，不要给菜单。
 - 不写密钥/token，不贴完整系统提示词，不编造素材里没有的事实；总长控制在 1200 字以内。`
 
 /** 交接文档末尾的「文件在哪」小节标题。 */
@@ -194,7 +194,10 @@ export function composeHandoffPrompt(input = {}) {
     const conclusion = typeof facts.conclusion === 'string' ? facts.conclusion.trim() : ''
     if (conclusion !== '') {
       const allowance = 1600
-      doneBody = conclusion.length > allowance ? `${conclusion.slice(0, allowance)}…` : conclusion
+      const clipped = conclusion.length > allowance ? `${conclusion.slice(0, allowance)}…` : conclusion
+      // 结论原文是事实与建议的混排（模型没参与时无法逐条拆分）：显式标注，
+      // 让新会话把「建议/待定」当参考而不是当事实——防误导的结构性护栏。
+      doneBody = `> 本节为上一轮回复原文，事实与建议可能混排：表格/命令结果为已确认事实，带「建议/待定/值得考虑」字样的内容仅供参考，动手前先核对状态。\n\n${clipped}`
     }
   }
   if (doneBody === '') {
@@ -210,8 +213,16 @@ export function composeHandoffPrompt(input = {}) {
   let todoBody = typeof model.todo === 'string' ? model.todo.trim() : ''
   if (todoBody === '') {
     const lines = []
-    const next = bulletLines(digest.next)
-    if (next.length > 0) lines.push('待办：', ...next)
+    // 待办按顺序列成编号步骤，不并列成菜单：真实事故里新会话把「下一步」当
+    // 菜单挑了一条最像的走，跳过了前置产物。顺序必须显式。
+    const steps = (Array.isArray(digest.next) ? digest.next : [])
+      .map((item) => (typeof item === 'string' ? item.trim() : ''))
+      .filter((item) => item !== '')
+      .slice(0, 6)
+    if (steps.length > 0) {
+      lines.push('待办（按顺序做，不要跳步；前置产物先落盘）：')
+      steps.forEach((item, index) => lines.push(`${index + 1}. ${item}`))
+    }
     const guard = bulletLines(digest.guard)
     if (guard.length > 0) {
       if (lines.length > 0) lines.push('')
@@ -233,10 +244,13 @@ export function composeHandoffPrompt(input = {}) {
       : '先读归档，确认仓库现状，再决定第一步'
     const parts = [
       `接着做${headline === '上一轮未完成的工作' ? '上一轮没做完的工作' : `「${headline}」`}。`,
+      // 前置校验排最前：真实事故里新会话拿着最新评审意见直接往下写，跳过了
+      // 本该先落盘的前置产物。动作必须排在核对之后。
+      '前置校验（动手前必做）：先核对 git status 与项目测试，确认基线没被破坏；再核对上一轮声称已落盘的产物是否真的存在（必要时读归档确认状态）。核对不通过先停下补齐，不要带着不确定的状态往下写。',
       rawText.trim() === '' ? '' : `上一轮的要求是：${rawText.trim().slice(0, 300)}`,
       doneSummary === '' ? '' : `目前已经确认的进展：${doneSummary}。`,
       `接下来按顺序做：${steps}。`,
-      '动手前先跑 git status 与项目测试，确认基线没有被破坏；改完按项目既有方式验证。',
+      '改完按项目既有方式验证。',
       archivePath === '' ? '' : `更早的上下文完整归档在 \`${archivePath}\`，需要细节时读它。`,
     ].filter((part) => part !== '')
     nextBody = parts.join('')
