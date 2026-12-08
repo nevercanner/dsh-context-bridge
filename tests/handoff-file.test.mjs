@@ -22,6 +22,7 @@ import {
   writeHandoffFile,
 } from '../src/handoff-file.js'
 import {
+  HANDOFF_PROMPT_INSTRUCTION,
   HANDOFF_PROMPT_SECTIONS,
   composeHandoffPrompt,
   generateHandoffPromptFile,
@@ -280,6 +281,52 @@ test('composeHandoffPrompt：模型整段没有小节也不丢，全部放进结
   const doneIndex = text.indexOf(HANDOFF_PROMPT_SECTIONS.done)
   const todoIndex = text.indexOf(HANDOFF_PROMPT_SECTIONS.todo)
   assert.ok(text.slice(doneIndex, todoIndex).includes('登录已改 JWT，测试全绿'), '模型原文不能丢')
+})
+
+test('composeHandoffPrompt：模型失败时用 facts.conclusion 原文，不回落关键词碎片', () => {
+  // 回归：真实事故里模型调用失败，本地摘要只剩「改动集中在 X」「expiry」「turn」
+  // 这类碎片，新会话照着碎片干活直接跑偏。结论原文必须在碎片之前。
+  const conclusion = 'resultSeq 记首次 seq，折叠重写另记 rewriteSeq。已落盘 scripts/real-session-baseline.mjs、tests/real-session-baseline.test.mjs。'
+  const text = composeHandoffPrompt({
+    facts: { ...FACTS, conclusion },
+    digest: { headline: 'x', bullets: ['改动集中在 src/index.ts', 'expiry', 'turn'], next: ['补测试'], guard: [] },
+    model: { matched: 0, raw: '' },
+    now: new Date(2025, 0, 7, 15, 30, 12),
+  })
+  const doneIndex = text.indexOf(HANDOFF_PROMPT_SECTIONS.done)
+  const todoIndex = text.indexOf(HANDOFF_PROMPT_SECTIONS.todo)
+  const doneBlock = text.slice(doneIndex, todoIndex)
+  assert.ok(doneBlock.includes('resultSeq 记首次 seq'), '结论原文必须出现在已达成结论')
+  assert.ok(doneBlock.includes('real-session-baseline.mjs'), '结论里的落盘事实必须保留')
+  assert.ok(!doneBlock.includes('改动集中在 src/index.ts'), '关键词碎片不得抢占结论原文')
+})
+
+test('generateHandoffPromptFile：本地回落时结论原文优先于摘要碎片', async () => {
+  const root = await tmp('bridge-gen-conclusion-')
+  const conclusion = '已确认：real-session-baseline 落盘，expiry 主逻辑 pendingExpiryTurns 已加。'
+  const out = await generateHandoffPromptFile(
+    { logger: { warn() {}, info() {} } },
+    generateInput(root, {
+      route: undefined,
+      facts: {
+        ...FACTS,
+        conclusion,
+      },
+      digest: { headline: 'h', bullets: ['改动集中在 src/index.ts', 'expiry'], next: ['补测试'], guard: [] },
+    }),
+  )
+  assert.equal(out.ok, true)
+  assert.equal(out.source, 'local')
+  const body = await readFile(out.file, 'utf8')
+  assert.ok(body.includes('real-session-baseline 落盘'), '结论原文必须落盘')
+  assert.ok(!body.includes('改动集中在 src/index.ts'), '碎片不得出现在结论节')
+})
+
+test('HANDOFF_PROMPT_INSTRUCTION：含顺序约束、单一步骤与结论证据要求', () => {
+  assert.ok(HANDOFF_PROMPT_INSTRUCTION.includes('先做 A，再做 B'), '必须写顺序约束，防跳步跑偏')
+  assert.ok(HANDOFF_PROMPT_INSTRUCTION.includes('只给一个明确动作'), '下一步必须单一明确')
+  assert.ok(HANDOFF_PROMPT_INSTRUCTION.includes('已经确认的事实'), '结论必须基于证据')
+  assert.ok(HANDOFF_PROMPT_INSTRUCTION.includes('不要跳过 A 直接做 B'), '顺序约束要显式')
 })
 
 test('generateHandoffPromptFile：模型生成 → 落盘 → 台账 → info 日志', async () => {

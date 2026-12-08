@@ -14,6 +14,7 @@
  */
 
 import { promptMaterial } from './digest.js'
+import { cut } from './salient.js'
 import { DEFAULT_SUMMARY_TIMEOUT_MS, modelText } from './summarizer.js'
 import {
   fillHandoffFileName,
@@ -35,7 +36,7 @@ export const HANDOFF_PROMPT_SECTIONS = Object.freeze({
 })
 
 /** 生成提示词正文的那次模型调用用的指令。 */
-export const HANDOFF_PROMPT_INSTRUCTION = `你是「会话交接提示词」的撰写者。目标：一个完全没有上下文的新会话只看你写的这份 Markdown，就能接着把活干完。
+export const HANDOFF_PROMPT_INSTRUCTION = `你是「会话交接提示词」的撰写者。目标：一个完全没有上下文的新会话只看你写的这份 Markdown，就能接着把活干完——不跑偏、不重做、不跳步。
 
 严格输出下面四节，标题逐字照抄，不要加别的顶层小节，不要用代码围栏包住整篇：
 
@@ -47,9 +48,9 @@ ${HANDOFF_PROMPT_SECTIONS.next}
 
 要求：
 - 「最后一轮要求」：把素材里【最后一轮用户要求·原文】一字不改地放进去；不总结、不润色、不翻译。
-- 「已达成结论」：3–6 条短句，只写已经确认的事实（改了哪些文件、跑过什么命令、结果如何）。没有证据的推测不要放这里。
-- 「未完成 / 约束」：待办清单，加上不能违反的限制（用户红线、环境限制、失败过的尝试）。
-- 「下一步起始提示词」：一整段可以直接粘到新会话输入框的话，包含目标、当前状态、接下来 1–3 步、验证方式，并说明旧上下文归档在哪。
+- 「已达成结论」：3–6 条短句，只写**已经确认的事实**（确实改过的文件、确实跑过的命令与结果、素材里明确写下的决定）。素材里没有证据的推测不要放这里；不要把素材里的评审/讨论文字当成结论搬运。
+- 「未完成 / 约束」：待办清单 + 不能违反的限制（用户红线、环境限制、失败过的尝试）。如果存在**必须先落盘的前置产物**（比如某个脚本/基线文件），明确写「先做 A，再做 B；不要跳过 A 直接做 B」——这是防止新会话跳步跑偏的关键。
+- 「下一步起始提示词」：一整段可以直接粘到新会话输入框的话，包含目标、当前状态、**接下来 1–3 步（按顺序）**、验证方式，并说明旧上下文归档在哪。只给一个明确动作，不要给菜单。
 - 不写密钥/token，不贴完整系统提示词，不编造素材里没有的事实；总长控制在 1200 字以内。`
 
 /** 交接文档末尾的「文件在哪」小节标题。 */
@@ -181,10 +182,20 @@ export function composeHandoffPrompt(input = {}) {
     lastRequestBody = '（源会话没有留下用户消息原文；请读归档确认任务目标）'
   }
 
-  // ── 已达成结论：模型优先，其次本地摘要，最后兜个底 ──
+  // ── 已达成结论：模型优先，其次**最后一轮结论原文**，再本地摘要，最后兜底 ──
+  // 结论原文（facts.conclusion）是「这一轮到底做成了什么」的一手材料，比
+  // 本地摘要的关键词打分可靠得多：模型没参与时，本地摘要只剩「改动集中在 X」
+  // 这类碎片，新会话照着碎片干活必然跑偏。结论原文在，碎片就永远排不到第一。
   let doneBody = typeof model.done === 'string' ? model.done.trim() : ''
   if (doneBody === '' && typeof model.raw === 'string' && model.raw.trim() !== '') {
     doneBody = model.raw.trim()
+  }
+  if (doneBody === '') {
+    const conclusion = typeof facts.conclusion === 'string' ? facts.conclusion.trim() : ''
+    if (conclusion !== '') {
+      const allowance = 1600
+      doneBody = conclusion.length > allowance ? `${conclusion.slice(0, allowance)}…` : conclusion
+    }
   }
   if (doneBody === '') {
     const bullets = bulletLines(digest.bullets)
@@ -216,17 +227,15 @@ export function composeHandoffPrompt(input = {}) {
     const headline = typeof digest.headline === 'string' && digest.headline.trim() !== ''
       ? digest.headline.trim()
       : sectionTitleText(title, '上一轮未完成的工作')
-    const doneSummary = Array.isArray(digest.bullets) && digest.bullets.length > 0
-      ? digest.bullets.slice(0, 3).join('；')
-      : ''
+    const doneSummary = doneBody.replace(/\n/g, ' ').slice(0, 300)
     const steps = Array.isArray(digest.next) && digest.next.length > 0
-      ? digest.next.slice(0, 2).join('；')
+      ? digest.next.slice(0, 3).join('；')
       : '先读归档，确认仓库现状，再决定第一步'
     const parts = [
       `接着做${headline === '上一轮未完成的工作' ? '上一轮没做完的工作' : `「${headline}」`}。`,
       rawText.trim() === '' ? '' : `上一轮的要求是：${rawText.trim().slice(0, 300)}`,
       doneSummary === '' ? '' : `目前已经确认的进展：${doneSummary}。`,
-      `接下来：${steps}。`,
+      `接下来按顺序做：${steps}。`,
       '动手前先跑 git status 与项目测试，确认基线没有被破坏；改完按项目既有方式验证。',
       archivePath === '' ? '' : `更早的上下文完整归档在 \`${archivePath}\`，需要细节时读它。`,
     ].filter((part) => part !== '')
@@ -266,13 +275,16 @@ export function handoffFileSection(file, extra = {}) {
 }
 
 /** 把摘要压成给模型看的补充素材（不超过一小段）。 */
-function digestMaterial(digest) {
+function digestMaterial(digest, facts = {}) {
   if (digest === null || typeof digest !== 'object') return ''
   const lines = []
   if (typeof digest.headline === 'string' && digest.headline.trim() !== '') lines.push(`主线：${digest.headline.trim()}`)
   if (Array.isArray(digest.bullets) && digest.bullets.length > 0) lines.push(`已确认结论：${digest.bullets.slice(0, 6).join('；')}`)
   if (Array.isArray(digest.next) && digest.next.length > 0) lines.push(`待办：${digest.next.slice(0, 4).join('；')}`)
   if (Array.isArray(digest.guard) && digest.guard.length > 0) lines.push(`约束：${digest.guard.slice(0, 4).join('；')}`)
+  // 最后一轮的最终回复原文：模型写「已达成结论」时的一手材料，比摘要碎片可靠。
+  const conclusion = typeof facts.conclusion === 'string' ? facts.conclusion.trim() : ''
+  if (conclusion !== '') lines.push(`【最后一轮助手结论·原文】\n${cut(conclusion, 1200)}`)
   return lines.join('\n')
 }
 
@@ -322,7 +334,7 @@ export async function generateHandoffPromptFile(ctx, input = {}) {
   // ── 模型生成：失败静默回退本地拼装 ──
   const material = [
     promptMaterial(facts),
-    digestMaterial(input.digest),
+    digestMaterial(input.digest, facts),
     typeof input.archivePath === 'string' && input.archivePath !== '' ? `【旧上下文归档】${input.archivePath}` : '',
   ].filter((part) => part.trim() !== '').join('\n\n')
 

@@ -191,11 +191,18 @@ Four sections are always present, whatever the model returns:
 
 `# 交接提示词` / `## 最后一轮要求` (the last user message verbatim, inside a
 fence, never rewritten) / `## 已达成结论` (only confirmed facts) /
-`## 未完成 / 约束` (todos and hard constraints) /
-`## 下一步起始提示词` (a block you can paste straight into the new session).
-If the model answers with no recognisable sections, that text is kept under
-"conclusions" and the missing parts are filled from the local digest — nothing is
-discarded, no section is left empty.
+`## 未完成 / 约束` (todos and hard constraints, including explicit ordering like
+"do A before B, never skip A") /
+`## 下一步起始提示词` (a block you can paste straight into the new session — one
+clear action, in order). If the model answers with no recognisable sections, that
+text is kept under "conclusions" and the missing parts are filled from the local
+digest — nothing is discarded, no section is left empty.
+
+When the model call fails (timeout, error, no service), the file is assembled
+locally and **`## 已达成结论` takes the last assistant message verbatim**
+(`facts.conclusion`) before falling back to digest keywords — keyword fragments
+like "改动集中在 X" never outrank the actual conclusion, which is what keeps the
+new session from drifting off-task.
 
 | | |
 |---|---|
