@@ -3,3 +3,5 @@ lib/
 *.tgz
 .dsh-archive/
 .dsh-bus/
+
+_relnotes_*.md

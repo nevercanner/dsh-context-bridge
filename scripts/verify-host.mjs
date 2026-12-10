@@ -3,7 +3,7 @@
  *   1. apply() 不抛、只挂一个 session/event 监听 + 生命周期清理
  *   2. 注册的两条 HTTP 路由真的能用（status / run）
  *   3. 手动 /run 能建会话、投递文档
- *   4. 会话跑到 15 轮（turn/end）时自动交接：日志有 handoff triggered at round 15、
+ *   4. 会话跑到 30 轮（turn/end）时自动交接：日志有 handoff triggered at round 30、
  *      归档文件落盘、新会话建出来、旧会话被归档
  *
  * 用法：node scripts/verify-host.mjs
@@ -129,7 +129,7 @@ async function main() {
   }
   check('只注册了 1 个事件监听，且是 session/event', listeners.size === 1 && listeners.has('session/event'),
     `实际 ${listeners.size}: ${[...listeners.keys()].join(',')}`)
-  check('注册了 2 条路由', routes.size === 2, `实际 ${routes.size}`)
+  check('注册了 3 条路由', routes.size === 3, `实际 ${routes.size}`)
   check('注册了生命周期清理', disposers.length === 1)
 
   const statusRoute = routes.get('exact:/plugins/dsh-context-bridge/status')
@@ -145,7 +145,7 @@ async function main() {
   check('enabled=true（默认开）', body1.enabled === true, String(body1.enabled))
   check('状态说明是默认开启', String(body1.status).includes('默认'), body1.status)
   check('mode 是 auto+manual', body1.mode === 'auto+manual', String(body1.mode))
-  check('handoffRounds 默认 15', body1.handoffRounds === 15, String(body1.handoffRounds))
+  check('handoffRounds 默认 30', body1.handoffRounds === 30, String(body1.handoffRounds))
   check('archiveDirPath 指向 <项目>/.dsh-archive',
     String(body1.archiveDirPath).replace(/\\/g, '/').endsWith('/.dsh-archive'), String(body1.archiveDirPath))
   check('projectRoot 指向临时目录', String(body1.projectRoot).replace(/\\/g, '/').startsWith(dir.replace(/\\/g, '/')), body1.projectRoot)
@@ -186,9 +186,9 @@ async function main() {
     doc.includes('旧上下文已完整归档') && doc.includes('.dsh-archive'), doc.slice(0, 300))
   check('原会话没有名字时不输出抬头（不塞「# 交接文档」）', !doc.startsWith('#'), doc.slice(0, 60))
 
-  console.log('5) 自动交接：跑到第 15 轮的 turn/end 就强制交接（不手动点）')
+  console.log('5) 自动交接：跑到第 30 轮的 turn/end 就强制交接（不手动点）')
   const autoEvents = []
-  for (let turn = 1; turn <= 15; turn += 1) {
+  for (let turn = 1; turn <= 30; turn += 1) {
     autoEvents.push({ type: 'turn/start', data: { turn } })
     autoEvents.push({
       type: 'user/message',
@@ -201,10 +201,10 @@ async function main() {
     autoEvents.push({ type: 'turn/end', data: { turn, reason: { kind: 'completed' } } })
   }
   const autoSession = { id: 'session-auto', snapshotEvents: () => autoEvents }
-  listeners.get('session/event')(autoSession, { type: 'turn/end', data: { turn: 15 } })
+  listeners.get('session/event')(autoSession, { type: 'turn/end', data: { turn: 30 } })
   await new Promise((resolve) => setTimeout(resolve, 200))
-  check('日志里有 handoff triggered at round 15',
-    logs.some(([level, line]) => level === 'info' && String(line).includes('handoff triggered at round 15')),
+  check('日志里有 handoff triggered at round 30',
+    logs.some(([level, line]) => level === 'info' && String(line).includes('handoff triggered at round 30')),
     JSON.stringify(logs.slice(-4)))
   check('自动交接建了第 2 个会话', created.length === 2, `实际 ${created.length}`)
   check('新会话的父会话是 session-auto', created[1]?.meta?.parentSession === 'session-auto',

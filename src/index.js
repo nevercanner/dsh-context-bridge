@@ -2,7 +2,7 @@
  * host 半 —— 自动 + 手动交接。
  *
  * v0.2.0 起有两条触发路径：
- *   · **自动**：监听 `session/event`，会话跑到 `handoffRounds` 轮（默认 15）的
+ *   · **自动**：监听 `session/event`，会话跑到 `handoffRounds` 轮（默认 30）的
  *     `turn/end` 上强制交接一次（见 auto-handoff.js）。阈值每次判断前重读
  *     `.dsh-bridge.json`，中途改值下一轮就生效，不用重启。
  *   · **手动**：会话行菜单 / 面板按钮 → HTTP /run（人的即时判断，永远保留）。
@@ -25,7 +25,13 @@
  *      turn 中途打断，不动宿主的 LLM 流。
  */
 
-import { CONFIG_DEFAULTS, describeConfig, normalizeRoot, readProjectConfig } from './project-config.js'
+import {
+  CONFIG_DEFAULTS,
+  describeConfig,
+  normalizeRoot,
+  readProjectConfig,
+  updateHandoffRounds,
+} from './project-config.js'
 import { runHandoff, resolveProjectRoot } from './handoff-host.js'
 import { readNames, nameOf, namesPathFor } from './bus-names.js'
 import { createAutoHandoff } from './auto-handoff.js'
@@ -36,7 +42,7 @@ import { randomUUID } from 'node:crypto'
 
 export const name = 'dsh-context-bridge'
 export const description =
-  '会话交接：会话跑到 15 轮（可配）自动强制交接 —— 旧上下文完整归档、新会话接续、' +
+  '会话交接：会话跑到 30 轮（可配）自动强制交接 —— 旧上下文完整归档、新会话接续、' +
   '并用侧边栏手动名注册到会话总线；也可在会话行菜单里手动触发。'
 
 /** 不需要任何必需服务；其余全部 ctx.get 兜底。 */
@@ -248,6 +254,36 @@ export function routesFor(ctx, logger) {
           // 为什么这一轮没交接：把 skip 原因直接摆在侧栏，省得用户去翻宿主日志。
           // auto 由 apply 里的 ctx.effect 注入（读 status 时可能还没初始化，所以判空）。
           lastSkip: autoRef.current?.lastSkip?.get(sessionId) ?? null,
+          sessionId,
+        })
+      },
+    },
+    {
+      method: 'POST',
+      path: '/plugins/dsh-context-bridge/config',
+      async handler(req, res) {
+        const body = await readBody(req)
+        const sessionId = typeof body.session === 'string' ? body.session.trim() : ''
+        const agents = get(ctx, 'agents')
+        const agent = sessionId === '' ? undefined : agents?.get?.(sessionId)
+        let root = typeof body.project === 'string' && body.project.trim() !== '' ? body.project.trim() : undefined
+        root ??= await projectRootOf(ctx, agent, sessionId)
+        if (root === undefined || root === '') {
+          return sendJson(res, 400, { error: { code: 'E_PROJECT', message: '无法确定该会话所属项目' } })
+        }
+        const rounds = body.handoffRounds ?? body.rounds
+        if (rounds === undefined || rounds === null || rounds === '') {
+          return sendJson(res, 400, { error: { code: 'E_ROUNDS', message: '缺少 handoffRounds' } })
+        }
+        const result = await updateHandoffRounds(root, rounds)
+        if (!result.ok) {
+          return sendJson(res, 400, { error: { code: 'E_CONFIG', message: result.reason } })
+        }
+        return sendJson(res, 200, {
+          ok: true,
+          handoffRounds: result.handoffRounds,
+          status: describeConfig(result.config),
+          projectRoot: root,
           sessionId,
         })
       },

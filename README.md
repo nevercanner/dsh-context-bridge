@@ -2,7 +2,7 @@
 
 # dsh-context-bridge
 
-**Automatic** session handoff for DSH. When a session reaches **15 turns**
+**Automatic** session handoff for DSH. When a session reaches **30 turns**
 (`handoffRounds`, configurable), the plugin hands off on that turn's `turn/end`:
 the old session's **complete context** (system prompt, user/assistant history,
 tool results) is serialised into an archive JSON, a compact handoff document —
@@ -17,10 +17,10 @@ a sequence the host maintains itself (`turn/start`), stable and reproducible, an
 the plugin needs no counter state of its own.
 
 **Live threshold**: the config is re-read before every decision, with no caching,
-so changing `handoffRounds` from 15 to 20 mid-session takes effect on the next
+so changing `handoffRounds` from 30 to 20 mid-session takes effect on the next
 turn — no restart.
 
-Default **on**: no config file means 15 rounds and `.dsh-archive`. To disable
+Default **on**: no config file means 30 rounds and `.dsh-archive`. To disable
 automatic handoff in a project write `{"autoHandoff": false}`; to disable the
 plugin entirely write `{"enabled": false}`.
 
@@ -30,8 +30,9 @@ plugin entirely write `{"enabled": false}`.
 
 | Path | Trigger | Notes |
 |---|---|---|
-| Automatic | `turn/end` on `session/event`, current round ≥ `handoffRounds` | Only after a turn **finishes** — never mid-turn, which would swallow the reply to the message you just sent. Rounds are the host's `turn/end` count by default (`roundsMode: "turn"`, which includes review retries and interrupted turns); set `roundsMode: "user"` to count only turns that carry a human message. The log shows `handoff triggered at round 15` |
+| Automatic | `turn/end` on `session/event`, current round ≥ `handoffRounds` | Only after a turn **finishes** — never mid-turn, which would swallow the reply to the message you just sent. Rounds are the host's `turn/end` count by default (`roundsMode: "turn"`, which includes review retries and interrupted turns); set `roundsMode: "user"` to count only turns that carry a human message. The log shows `handoff triggered at round 30` |
 | Manual | **上下文交接：生成并续接** in the session `…` menu / **立即交接** in the panel | Human judgement still wins: click to hand off early |
+| Change rounds | **自动交接轮次：30 轮 ▸** (15/20/25/30/custom) in the session `…` menu, or the dropdown in the panel | Writes `handoffRounds` into `<project>/.dsh-bridge.json`; applies on the next turn, no restart |
 
 Each round is attempted **at most once** per session. If archiving fails the whole
 handoff aborts (no session, no bus registration, the old session keeps running)
@@ -147,7 +148,7 @@ count (otherwise every session would register a name the user never chose).
 {
   "enabled": true,
   "autoHandoff": true,
-  "handoffRounds": 15,
+  "handoffRounds": 30,
   "archiveDir": ".dsh-archive",
   "handoffDir": "",
   "handoffFileName": "",
@@ -165,7 +166,7 @@ count (otherwise every session would register a name the user never chose).
 |---|---|---|
 | `enabled` | `true` | missing file counts as enabled; `false` stops both automatic and manual handoff |
 | `autoHandoff` | `true` | `false` keeps manual triggering only |
-| `handoffRounds` | `15` | hand off at this round (1–500); **re-read before every decision, so a change applies on the next turn** |
+| `handoffRounds` | `30` | hand off at this round (1–500); **re-read before every decision, so a change applies on the next turn** |
 | `archiveDir` | `.dsh-archive` | archive directory, relative to the project root or absolute |
 | `handoffDir` | `""` | directory for the generated prompt files; empty = env `DSH_CONTEXT_BRIDGE_HANDOFF_DIR`, then `~/.dsh/dsh-context-bridge/handoffs`. Absolute, or relative to the project root |
 | `handoffFileName` | `""` | name template for prompt files; empty = env `DSH_CONTEXT_BRIDGE_HANDOFF_FILE_NAME`, then `handoff-{stamp}-{sessionId8}.md`. Must keep both `{stamp}` and `{sessionId8}` |
@@ -230,7 +231,7 @@ archive directory alone.
 
 ## UI
 
-- The session `…` menu row and a sidebar panel icon; the panel shows
+- The session `…` menu rows (handoff + rounds selector) and a sidebar panel icon; the panel shows
   交接状态 (first row: continued / armed / idle + last handoff time) / project /
   switch / trigger mode / current round / archive dir / bus name.
 - Both are registered through the official slot registry. The client half has
@@ -249,7 +250,7 @@ archive directory alone.
   (the archive file is still written).
 - The new session inherits the cwd and the source session as `parentSession`, not
   the full parent history — that lives in the archive JSON.
-- "Round 15" counts host turns, not human messages: one request bounced three
+- "Round 30" counts host turns, not human messages: one request bounced three
   times by a review plugin is three rounds. If it swaps too eagerly, set
   `roundsMode: "user"` or raise `handoffRounds`.
 - A session is handed off **once**. Later turns only retry the move out of the

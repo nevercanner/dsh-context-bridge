@@ -1,6 +1,6 @@
 import test, { after } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, writeFile, rm, mkdir } from 'node:fs/promises'
+import { mkdtemp, writeFile, readFile, rm, mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { routesFor } from '../src/index.js'
@@ -62,4 +62,28 @@ test('status：台账里有交接记录 → handoffLastAt/handoffLastFile 一起
   const body = await statusOf({ events: turnsOf(1) })
   assert.equal(body.handoffLastFile, file)
   assert.equal(body.handoffLastAt, '2025-01-07T07:30:12.000Z')
+})
+
+
+test('config 路由：POST 改轮次并回读 status', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'bridge-status-config-'))
+  try {
+    await writeFile(join(dir, '.dsh-bridge.json'), JSON.stringify({ enabled: true, autoHandoff: true, handoffRounds: 30 }))
+    const ctx = { get: (key) => (key === 'agents' ? new Map() : undefined) }
+    const routes = routesFor(ctx, {})
+    const post = routes.find((r) => r.path === '/plugins/dsh-context-bridge/config')
+    let code
+    const body = await new Promise((resolve, reject) => {
+      post.handler(
+        { method: 'POST', url: '/plugins/dsh-context-bridge/config', async *[Symbol.asyncIterator]() { yield Buffer.from(JSON.stringify({ project: dir, handoffRounds: 25 })) } },
+        { setHeader() {}, end(value) { resolve(JSON.parse(value)) }, set statusCode(v) { code = v } },
+      ).catch(reject)
+    })
+    assert.equal(code, 200)
+    assert.equal(body.handoffRounds, 25)
+    const raw = JSON.parse(await readFile(join(dir, '.dsh-bridge.json'), 'utf8'))
+    assert.equal(raw.handoffRounds, 25)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
 })

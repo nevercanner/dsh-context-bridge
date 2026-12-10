@@ -3,7 +3,7 @@
  *
  * 为什么数 `turn/start` 的 turn 号而不是数消息：
  *   · 宿主 AgentLoop 在每一轮开始时 append `turn/start`（{turn: n}），一轮里可能有
- *     几十条 user/assistant/tool 事件；按消息数算会让「15 轮」变成 3 轮，提前跑掉。
+ *     几十条 user/assistant/tool 事件；按消息数算会让「30 轮」变成 3 轮，提前跑掉。
  *   · turn 号是宿主自己递增的序号，取最大值即可，不需要自己维护计数器，
  *     崩溃/重放/日志压缩都不会数错。
  *
@@ -14,7 +14,7 @@
 import { isMachineMessage, turnMap } from './handoff.js'
 
 /** 默认交接阈值（轮）。配置项 handoffRounds 的默认值也来自这里。 */
-export const DEFAULT_HANDOFF_ROUNDS = 15
+export const DEFAULT_HANDOFF_ROUNDS = 30
 
 function turnNumberOf(event) {
   const raw = event?.data?.turn
@@ -55,8 +55,8 @@ export function countTurns(events) {
  *
  * 为什么需要这个口径：宿主每轮都可能追加评审 steer（`source.kind:
  * 'plugin:dsh-answer-reviewer'`）和自动续跑，同一个用户请求能烧掉三四个 turn。
- * 按 turn 数算，用户会觉得「我才说了两句话就到 15 轮就被强制交接」；
- * 按人轮算才贴近「15 轮对话」的直觉。由 `roundsMode: "user"` 启用。
+ * 按 turn 数算，用户会觉得「我才说了两句话就到 30 轮就被强制交接」；
+ * 按人轮算才贴近「30 轮对话」的直觉。由 `roundsMode: "user"` 启用。
  *
  * @param {Array<object>} [events]
  * @returns {number}

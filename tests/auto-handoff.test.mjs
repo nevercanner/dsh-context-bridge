@@ -102,11 +102,11 @@ test('countTurns 按轮的 turn 号算，不按消息条数', () => {
   assert.equal(countTurns([{ type: 'user/message', data: { turn: 4 } }]), 4)
 })
 
-test('shouldAutoHandoff：默认 15 轮，关闭开关/关闭插件都不触发', () => {
+test('shouldAutoHandoff：默认 30 轮，关闭开关/关闭插件都不触发', () => {
   const on = { enabled: true, autoHandoff: true, handoffRounds: DEFAULT_HANDOFF_ROUNDS }
-  assert.equal(shouldAutoHandoff({ config: on, rounds: 14 }), false)
-  assert.equal(shouldAutoHandoff({ config: on, rounds: 15 }), true)
-  assert.equal(shouldAutoHandoff({ config: on, rounds: 16 }), true)
+  assert.equal(shouldAutoHandoff({ config: on, rounds: 29 }), false)
+  assert.equal(shouldAutoHandoff({ config: on, rounds: 30 }), true)
+  assert.equal(shouldAutoHandoff({ config: on, rounds: 31 }), true)
   assert.equal(shouldAutoHandoff({ config: { ...on, autoHandoff: false }, rounds: 99 }), false)
   assert.equal(shouldAutoHandoff({ config: { ...on, enabled: false }, rounds: 99 }), false)
   assert.equal(shouldAutoHandoff({ config: undefined, rounds: 99 }), false)

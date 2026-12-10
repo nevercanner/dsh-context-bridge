@@ -1,9 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises'
+import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { CONFIG_DEFAULTS, configPathFor, normalizeConfig, readProjectConfig } from '../src/project-config.js'
+import { CONFIG_DEFAULTS, configPathFor, normalizeConfig, readProjectConfig, updateHandoffRounds } from '../src/project-config.js'
 import { nameIndex, nameOf, namesPathFor, pickInheritedName, readNames } from '../src/bus-names.js'
 
 async function tempProject() {
@@ -25,10 +25,10 @@ test('只有显式 false 才关闭', () => {
   assert.equal(normalizeConfig({}).enabled, true)
 })
 
-test('自动交接的开关与阈值有默认值（15 轮），且不是「猜 token」式的参数', () => {
+test('自动交接的开关与阈值有默认值（30 轮），且不是「猜 token」式的参数', () => {
   const config = normalizeConfig({ enabled: true, thresholdTokens: 1234, minIntervalMs: 5 })
   assert.equal(config.autoHandoff, true, '默认开启自动交接')
-  assert.equal(config.handoffRounds, 15, '默认 15 轮')
+  assert.equal(config.handoffRounds, 30, '默认 30 轮')
   assert.equal('thresholdTokens' in config, false, '按轮次触发，不按 token 猜')
   assert.equal('minIntervalMs' in config, false, '没有冷却计时器')
   const custom = normalizeConfig({ handoffRounds: 20, autoHandoff: false })
@@ -36,10 +36,10 @@ test('自动交接的开关与阈值有默认值（15 轮），且不是「猜 t
   assert.equal(custom.autoHandoff, false)
 })
 
-test('handoffRounds 越界被夹紧、垃圾值退回 15', () => {
+test('handoffRounds 越界被夹紧、垃圾值退回 30', () => {
   assert.equal(normalizeConfig({ handoffRounds: 0 }).handoffRounds, 1)
   assert.equal(normalizeConfig({ handoffRounds: 9999 }).handoffRounds, 500)
-  assert.equal(normalizeConfig({ handoffRounds: 'x' }).handoffRounds, 15)
+  assert.equal(normalizeConfig({ handoffRounds: 'x' }).handoffRounds, 30)
   assert.equal(normalizeConfig({ handoffRounds: 7.6 }).handoffRounds, 7)
 })
 
@@ -154,4 +154,31 @@ test('nameIndex 按名字分组', () => {
   const index = nameIndex({ a: { name: 'n', at: 0 }, b: { name: 'n', at: 0 }, c: { name: 'm', at: 0 } })
   assert.deepEqual(index.get('n').sort(), ['a', 'b'])
   assert.deepEqual(index.get('m'), ['c'])
+})
+
+
+test('updateHandoffRounds：写入并只改 handoffRounds，保留其它键', async () => {
+  const dir = await tempProject()
+  try {
+    await writeFile(join(dir, '.dsh-bridge.json'), JSON.stringify({ todoLimit: 7, handoffRounds: 15 }))
+    const result = await updateHandoffRounds(dir, 25)
+    assert.equal(result.ok, true)
+    assert.equal(result.handoffRounds, 25)
+    const raw = JSON.parse(await readFile(join(dir, '.dsh-bridge.json'), 'utf8'))
+    assert.equal(raw.handoffRounds, 25)
+    assert.equal(raw.todoLimit, 7)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('updateHandoffRounds：夹紧越界值、拒绝垃圾值', async () => {
+  const dir = await tempProject()
+  try {
+    assert.equal((await updateHandoffRounds(dir, 'abc')).ok, false)
+    assert.equal((await updateHandoffRounds(dir, 9999)).handoffRounds, 500)
+    assert.equal((await updateHandoffRounds(dir, '20')).handoffRounds, 20)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
 })

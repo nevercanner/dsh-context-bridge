@@ -2,7 +2,7 @@
  * 项目级配置 —— 与 dsh-session-send 同款：每个项目自己的 .dsh-bridge.json。
  *
  * 触发方式有两条，都在这里配：
- *   · **自动**（v0.2.0 起）：会话跑到 `handoffRounds` 轮（默认 15）就强制交接一次，
+ *   · **自动**（v0.2.0 起）：会话跑到 `handoffRounds` 轮（默认 30）就强制交接一次，
  *     交接完立刻把旧上下文归档、旧会话从活跃列表移除。
  *   · **手动**：会话行菜单 / 面板按钮随时可以交接。
  *   `autoHandoff: false` 可关掉自动那条，只留手动。
@@ -12,7 +12,8 @@
  */
 
 import { existsSync, statSync } from 'node:fs'
-import { readFile } from 'node:fs/promises'
+import { readFile, writeFile, mkdir } from 'node:fs/promises'
+import { dirname } from 'node:path'
 import { join } from 'node:path'
 
 export const CONFIG_FILE = '.dsh-bridge.json'
@@ -30,14 +31,14 @@ const DEFAULTS = {
   openNewSession: true,
   /** 自动交接：跑到 handoffRounds 轮就强制交接（默认开）。显式 false = 只留手动。 */
   autoHandoff: true,
-  /** 自动交接阈值（轮）。默认 15 —— 用户要求的默认值；改它下一轮即生效，无需重启。 */
-  handoffRounds: 15,
+  /** 自动交接阈值（轮）。默认 30；改它下一轮即生效，无需重启。 */
+  handoffRounds: 30,
   /**
    * 一轮怎么算（v0.5.0）：
    *   · `turn`（默认）：宿主每个 turn/end 算一轮 —— 含评审打回重写、自动续跑的轮，
-   *     保护上下文最快，但用户会觉得「才聊了两句就到 15 轮」。
+   *     保护上下文最快，但用户会觉得「才聊了两句就到 30 轮」。
    *   · `user`：只有「含真实用户消息（source.kind === 'user'）的轮」才计数 ——
-   *     更贴近「15 轮对话」的直觉，自动重试不白吃轮次。
+   *     更贴近「30 轮对话」的直觉，自动重试不白吃轮次。
    * 改它同样下一轮生效。
    */
   roundsMode: 'turn',
@@ -185,6 +186,49 @@ export function describeConfig(config) {
   if (config.broken === true) return `配置文件无法解析，已按默认开启（${auto}）`
   if (config.present === false) return `已开启（默认：${rounds} 轮自动交接）`
   return `已开启（${auto}）`
+}
+
+/**
+ * 更新某个项目的 handoffRounds（UI 菜单/面板改阈值走这里）。
+ *
+ * 只改这一个键，其余配置原样保留；写盘前先规范化，保证写出去的值在 1–500 之间。
+ * 写完立刻生效：auto-handoff 每次判断前都会重新 readProjectConfig，没有缓存。
+ *
+ * @returns {Promise<{ok: true, handoffRounds: number, config: object}|{ok: false, reason: string}>}
+ */
+export async function updateHandoffRounds(projectRoot, value) {
+  let root
+  try {
+    root = normalizeRoot(projectRoot)
+  } catch (error) {
+    return { ok: false, reason: String(error?.message ?? error) }
+  }
+  const file = configPathFor(root)
+  let current = {}
+  try {
+    const raw = await readFile(file, 'utf8')
+    if (raw.trim() !== '') {
+      const parsed = JSON.parse(raw)
+      if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) current = parsed
+    }
+  } catch {
+    // 损坏或不存在：按默认配置重建，只保留这一项明确改过的值
+  }
+  const candidate = typeof value === 'string' && value.trim() !== '' ? Number(value) : value
+  if (typeof candidate !== 'number' || !Number.isFinite(candidate)) {
+    return { ok: false, reason: 'handoffRounds 必须是 1–500 的数字' }
+  }
+  const rounds = pickNumber(candidate, DEFAULTS.handoffRounds, 1, 500)
+  const merged = normalizeConfig({ ...current, handoffRounds: rounds })
+  // 保留用户原本写在文件里的其它键（含未在 DEFAULTS 里声明的扩展字段）
+  const next = { ...current, handoffRounds: merged.handoffRounds }
+  try {
+    await mkdir(dirname(file), { recursive: true })
+    await writeFile(file, JSON.stringify(next, null, 2) + '\n', 'utf8')
+  } catch (error) {
+    return { ok: false, reason: `写配置失败：${String(error?.message ?? error)}` }
+  }
+  return { ok: true, handoffRounds: merged.handoffRounds, config: { ...merged, path: file, present: true } }
 }
 
 export const CONFIG_DEFAULTS = DEFAULTS

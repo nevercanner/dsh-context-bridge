@@ -104,6 +104,8 @@ window.__ModuleLoader__.load({
       const [state, setState] = React.useState({ loading: true, enabled: false, status: '', name: '' })
       const [busy, setBusy] = React.useState(false)
       const [result, setResult] = React.useState('')
+      const [rounds, updateRounds] = React.useState(30)
+      const [setOpen, setSetOpen] = React.useState(false)
 
       React.useEffect(() => {
         let alive = true
@@ -121,6 +123,7 @@ window.__ModuleLoader__.load({
               enabled: body?.enabled === true,
               status: String(body?.status ?? ''),
               name: String(body?.busName ?? ''),
+              rounds: typeof body?.handoffRounds === 'number' ? body.handoffRounds : 30,
             })
           })
           .catch((error) => {
@@ -156,40 +159,134 @@ window.__ModuleLoader__.load({
       const title =
         result !== '' ? result : `把当前会话压成交接文档，开一个新会话继续。状态：${state.status || '读取中…'}`
 
+      const setRounds = React.useCallback(async (value) => {
+        if (busy) return
+        setBusy(true)
+        setResult('')
+        try {
+          const body = await api('/plugins/dsh-context-bridge/config', {
+            method: 'POST',
+            body: JSON.stringify({ session: sessionId, handoffRounds: value }),
+          })
+          updateRounds(typeof body?.handoffRounds === 'number' ? body.handoffRounds : value)
+          setSetOpen(false)
+          setResult(`已设自动交接为 ${body?.handoffRounds ?? value} 轮（下一轮生效）`)
+        } catch (error) {
+          setResult(`设置失败：${String(error?.message ?? error)}`)
+        } finally {
+          setBusy(false)
+        }
+      }, [busy, sessionId])
+
+      const ROUND_CHOICES = [15, 20, 25, 30]
+
       return h(
-        'button',
-        {
-          type: 'button',
-          role: 'menuitem',
-          disabled: busy || sessionId === '',
-          title,
-          onClick: (event) => {
-            event.stopPropagation()
-            void run()
-          },
-          style: {
-            display: 'flex',
-            alignItems: 'center',
-            gap: 8,
-            width: '100%',
-            padding: '6px 10px',
-            border: 0,
-            background: 'transparent',
-            color: 'inherit',
-            font: 'inherit',
-            textAlign: 'left',
-            cursor: busy ? 'progress' : 'pointer',
-            opacity: busy || sessionId === '' ? 0.6 : 1,
-          },
-        },
-        h(Dot, { on: state.enabled }),
+        'div',
+        { style: { display: 'flex', flexDirection: 'column' } },
         h(
-          'span',
+          'button',
           {
-            style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+            type: 'button',
+            role: 'menuitem',
+            disabled: busy || sessionId === '',
+            title,
+            onClick: (event) => {
+              event.stopPropagation()
+              void run()
+            },
+            style: {
+              display: 'flex',
+              alignItems: 'center',
+              gap: 8,
+              width: '100%',
+              padding: '6px 10px',
+              border: 0,
+              background: 'transparent',
+              color: 'inherit',
+              font: 'inherit',
+              textAlign: 'left',
+              cursor: busy ? 'progress' : 'pointer',
+              opacity: busy || sessionId === '' ? 0.6 : 1,
+            },
           },
-          label,
+          h(Dot, { on: state.enabled }),
+          h(
+            'span',
+            {
+              style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+            },
+            label,
+          ),
         ),
+        h(
+          'button',
+          {
+            type: 'button',
+            role: 'menuitem',
+            disabled: busy || sessionId === '',
+            onClick: (event) => {
+              event.stopPropagation()
+              setSetOpen((v) => !v)
+            },
+            style: {
+              display: 'flex',
+              alignItems: 'center',
+              width: '100%',
+              padding: '6px 10px',
+              border: 0,
+              background: 'transparent',
+              color: 'inherit',
+              font: 'inherit',
+              textAlign: 'left',
+              cursor: 'pointer',
+            },
+          },
+          `　自动交接轮次：${rounds} 轮 ▸`,
+        ),
+        setOpen
+          ? h(
+              'div',
+              { style: { padding: '2px 10px 6px', display: 'flex', flexWrap: 'wrap', gap: 4 } },
+              ...ROUND_CHOICES.map((n) =>
+                h(
+                  'button',
+                  {
+                    key: n,
+                    type: 'button',
+                    disabled: busy,
+                    onClick: (event) => {
+                      event.stopPropagation()
+                      void setRounds(n)
+                    },
+                    style: {
+                      padding: '2px 8px',
+                      border: '1px solid currentColor',
+                      borderRadius: 10,
+                      background: 'transparent',
+                      opacity: n === rounds ? 1 : 0.6,
+                      cursor: 'pointer',
+                    },
+                  },
+                  `${n}`,
+                ),
+              ),
+              h(
+                'button',
+                {
+                  type: 'button',
+                  disabled: busy,
+                  onClick: (event) => {
+                    event.stopPropagation()
+                    const custom = window.prompt('自动交接轮次（1–500）：', String(rounds))
+                    if (custom !== null) void setRounds(custom)
+                  },
+                  style: { padding: '2px 8px', border: '1px dashed currentColor', borderRadius: 10, cursor: 'pointer' },
+                },
+                '其他…',
+              ),
+            )
+          : null,
+        result !== '' ? h('div', { style: { padding: '2px 10px', fontSize: 12, opacity: 0.75 } }, result) : null,
       )
     }
 
@@ -248,7 +345,7 @@ window.__ModuleLoader__.load({
       }, [busy, reload, sessionId])
 
       const body = state.body
-      const threshold = body?.handoffRounds ?? 15
+      const threshold = body?.handoffRounds ?? 30
       const autoOn = body?.autoHandoff !== false
       const rounds = typeof body?.rounds === 'number' ? `${body.rounds} / ${threshold}` : `— / ${threshold}`
       // 交接状态排第一行：用户实测痛点是「面板能看到交接内容，但分不清是交接前的
@@ -296,7 +393,37 @@ window.__ModuleLoader__.load({
           : null,
         h(
           'div',
-          { style: { display: 'flex', gap: 8 } },
+          { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' } },
+          h(
+            'label',
+            { style: { fontSize: 13 } },
+            '自动交接轮次 ',
+            h(
+              'select',
+              {
+                value: [15, 20, 25, 30].includes(threshold) ? threshold : 'custom',
+                disabled: busy || state.loading || sessionId === '',
+                onChange: (event) => void (async () => {
+                  if (event.target.value === 'custom') return
+                  try {
+                    await api('/plugins/dsh-context-bridge/config', {
+                      method: 'POST',
+                      body: JSON.stringify({ session: sessionId, handoffRounds: Number(event.target.value) }),
+                    })
+                    reload()
+                  } catch (error) {
+                    setResult(`设置失败：${String(error?.message ?? error)}`)
+                  }
+                })(),
+                style: { padding: '4px 6px' },
+              },
+              h('option', { value: 15 }, '15 轮'),
+              h('option', { value: 20 }, '20 轮'),
+              h('option', { value: 25 }, '25 轮'),
+              h('option', { value: 30 }, '30 轮'),
+              h('option', { value: 'custom' }, `${threshold} 轮（自定义）`),
+            ),
+          ),
           h(
             'button',
             {
@@ -317,7 +444,7 @@ window.__ModuleLoader__.load({
         h(
           'div',
           { style: { fontSize: 12, opacity: 0.5, lineHeight: 1.7 } },
-          '配置：项目根 .dsh-bridge.json —— {"enabled": true, "handoffRounds": 15, "archiveDir": ".dsh-archive"}。改阈值下一轮就生效，不用重启；归档写盘失败时交接中止，原会话继续跑。',
+          '配置：项目根 .dsh-bridge.json —— {"enabled": true, "handoffRounds": 30, "archiveDir": ".dsh-archive"}。改阈值下一轮就生效，不用重启；归档写盘失败时交接中止，原会话继续跑。',
         ),
       )
     }
