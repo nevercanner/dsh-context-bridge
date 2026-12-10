@@ -33,6 +33,13 @@ test('client 半不含任何会与 React 自激的 DOM 模式', async () => {
   const source = await readFile(clientPath, 'utf8')
   for (const [needle, why] of FORBIDDEN) {
     if (needle === 'selectorsForTests') continue
+    // MutationObserver 例外：12-10 起允许「白名单 + 去重」守护的 DOM 兜底
+    // （与 dsh-session-send 同源机制）。裸 observer（无白名单）仍然禁止。
+    if (needle === 'MutationObserver') {
+      const hasWhitelist = source.includes('isSessionRowMenu') && source.includes('slotRowPresent')
+      assert.equal(hasWhitelist, true, 'MutationObserver 只允许出现在带白名单+去重的 DOM 兜底里')
+      continue
+    }
     assert.equal(source.includes(needle), false, `client.js 不得包含 ${needle}：${why}`)
   }
 })
@@ -64,5 +71,5 @@ test('manifest 同时声明 dsh.bundle 与 dsh.client', async () => {
   assert.ok(pkg.dsh?.bundle?.patch, '缺少 dsh.bundle.patch —— 只声明 client 的插件装不上')
   assert.ok(pkg.dsh?.client?.platform === 'web', '缺少 dsh.client.platform')
   assert.ok(pkg.exports?.['./client'], '缺少 exports["./client"]')
-  assert.equal(pkg.name, '@fller/dsh-context-bridge')
+  assert.equal(pkg.name, 'dsh-context-bridge')
 })

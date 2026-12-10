@@ -17,7 +17,7 @@ a sequence the host maintains itself (`turn/start`), stable and reproducible, an
 the plugin needs no counter state of its own.
 
 **Live threshold**: the config is re-read before every decision, with no caching,
-so changing `handoffRounds` from 30 to 20 mid-session takes effect on the next
+so changing `handoffRounds` from 30 to 40 mid-session takes effect on the next
 turn — no restart.
 
 Default **on**: no config file means 30 rounds and `.dsh-archive`. To disable
@@ -25,6 +25,10 @@ automatic handoff in a project write `{"autoHandoff": false}`; to disable the
 plugin entirely write `{"enabled": false}`.
 
 ---
+
+## Choose the round threshold from the menu
+
+Both the session row "..." menu and the handoff panel offer **15 / 20 / 25 / 30 / 40 / 50** rounds. One click writes `handoffRounds` into the project's `.dsh-bridge.json` (all other hand-written fields are left untouched) and takes effect on the next `turn/end` — no restart. For any other value (1–500), edit the config file.
 
 ## When it triggers
 

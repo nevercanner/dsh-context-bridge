@@ -85,6 +85,8 @@ async function main() {
         }
       }
       if (name === 'workingDirectory') return { get: () => dir }
+      // 12-10 起项目根按「会话所属工作区」解析：手动/自动两条用例的会话都挂在 dir 这个工作区
+      if (name === 'workspaceRegistry') return { list: () => [{ path: dir, sessionIds: ['session-src', 'session-auto'] }] }
       if (name === 'cwd') return dir
       if (name === 'sessionQuery') {
         return {
@@ -129,13 +131,15 @@ async function main() {
   }
   check('只注册了 1 个事件监听，且是 session/event', listeners.size === 1 && listeners.has('session/event'),
     `实际 ${listeners.size}: ${[...listeners.keys()].join(',')}`)
-  check('注册了 3 条路由', routes.size === 3, `实际 ${routes.size}`)
+  check('注册了 4 条路由', routes.size === 4, `实际 ${routes.size}`)
   check('注册了生命周期清理', disposers.length === 1)
 
   const statusRoute = routes.get('exact:/plugins/dsh-context-bridge/status')
   const runRoute = routes.get('exact:/plugins/dsh-context-bridge/run')
   check('有 status 路由', statusRoute !== undefined)
   check('有 run 路由', runRoute !== undefined)
+  const configRoute = routes.get('exact:/plugins/dsh-context-bridge/config')
+  check('有 config 路由（菜单改交接轮数）', configRoute !== undefined)
 
   console.log('2) 未配置时默认开启（新项目装上就能用）')
   const res1 = fakeRes()

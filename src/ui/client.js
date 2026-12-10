@@ -21,6 +21,20 @@ window.__ModuleLoader__.load({
 
     const NS = 'dsh-context-bridge'
 
+    /** 菜单里可选的自动交接轮数（与 host 半 src/config 的 ROUNDS_CHOICES 一致）。 */
+    const ROUNDS_CHOICES = [15, 20, 25, 30, 40, 50]
+
+    /**
+     * 写交接轮数：只改 <项目>/.dsh-bridge.json 的 handoffRounds。
+     * 下一轮 turn/end 就按新阈值判断（host 每次判断前重读配置，不用重启）。
+     */
+    async function saveHandoffRounds(sessionId, rounds) {
+      return api('/plugins/dsh-context-bridge/config', {
+        method: 'POST',
+        body: JSON.stringify({ session: sessionId, handoffRounds: rounds }),
+      })
+    }
+
     /** 由 apply(ctx) 注入：交接成功后切换到新会话的宿主 API（uiWorkspace.openSession）。 */
     let openSessionInHost = undefined
 
@@ -104,8 +118,9 @@ window.__ModuleLoader__.load({
       const [state, setState] = React.useState({ loading: true, enabled: false, status: '', name: '' })
       const [busy, setBusy] = React.useState(false)
       const [result, setResult] = React.useState('')
-      const [rounds, updateRounds] = React.useState(30)
-      const [setOpen, setSetOpen] = React.useState(false)
+      // 交接轮数（30 = 默认）与选择器展开状态
+      const [rounds, setRounds] = React.useState(30)
+      const [pickOpen, setPickOpen] = React.useState(false)
 
       React.useEffect(() => {
         let alive = true
@@ -118,6 +133,9 @@ window.__ModuleLoader__.load({
         api(`/plugins/dsh-context-bridge/status?session=${encodeURIComponent(sessionId)}`)
           .then((body) => {
             if (!alive) return
+            if (typeof body?.handoffRounds === 'number' && Number.isFinite(body.handoffRounds)) {
+              setRounds(body.handoffRounds)
+            }
             setState({
               loading: false,
               enabled: body?.enabled === true,
@@ -159,30 +177,41 @@ window.__ModuleLoader__.load({
       const title =
         result !== '' ? result : `把当前会话压成交接文档，开一个新会话继续。状态：${state.status || '读取中…'}`
 
-      const setRounds = React.useCallback(async (value) => {
-        if (busy) return
-        setBusy(true)
-        setResult('')
-        try {
-          const body = await api('/plugins/dsh-context-bridge/config', {
-            method: 'POST',
-            body: JSON.stringify({ session: sessionId, handoffRounds: value }),
-          })
-          updateRounds(typeof body?.handoffRounds === 'number' ? body.handoffRounds : value)
-          setSetOpen(false)
-          setResult(`已设自动交接为 ${body?.handoffRounds ?? value} 轮（下一轮生效）`)
-        } catch (error) {
-          setResult(`设置失败：${String(error?.message ?? error)}`)
-        } finally {
-          setBusy(false)
-        }
-      }, [busy, sessionId])
-
-      const ROUND_CHOICES = [15, 20, 25, 30]
+      const rowStyle = {
+        display: 'flex',
+        alignItems: 'center',
+        gap: 8,
+        width: '100%',
+        padding: '6px 10px',
+        border: 0,
+        background: 'transparent',
+        color: 'inherit',
+        font: 'inherit',
+        textAlign: 'left',
+        cursor: 'pointer',
+      }
 
       return h(
         'div',
-        { style: { display: 'flex', flexDirection: 'column' } },
+        { style: { display: 'block' } },
+        h(
+        'button',
+        {
+          type: 'button',
+          role: 'menuitem',
+          disabled: busy || sessionId === '',
+          title,
+          onClick: (event) => {
+            event.stopPropagation()
+            void run()
+          },
+          style: {
+            ...rowStyle,
+            cursor: busy ? 'progress' : 'pointer',
+            opacity: busy || sessionId === '' ? 0.6 : 1,
+          },
+        },
+        h(Dot, { on: state.enabled }),
         h(
           'button',
           {
@@ -218,75 +247,61 @@ window.__ModuleLoader__.load({
             label,
           ),
         ),
+        ),
+        // ── 交接轮数行：点一下展开 15/20/25/30/40/50 选择 ──
+        // 值写进本项目的 .dsh-bridge.json，下一轮 turn/end 立即按新阈值判断（不用重启）。
         h(
           'button',
           {
             type: 'button',
             role: 'menuitem',
-            disabled: busy || sessionId === '',
+            title: '自动强制交接的轮数阈值（写入本项目的 .dsh-bridge.json，下一轮即生效）',
             onClick: (event) => {
               event.stopPropagation()
-              setSetOpen((v) => !v)
+              setPickOpen((open) => !open)
             },
-            style: {
-              display: 'flex',
-              alignItems: 'center',
-              width: '100%',
-              padding: '6px 10px',
-              border: 0,
-              background: 'transparent',
-              color: 'inherit',
-              font: 'inherit',
-              textAlign: 'left',
-              cursor: 'pointer',
-            },
+            style: rowStyle,
           },
-          `　自动交接轮次：${rounds} 轮 ▸`,
+          h('span', { style: { width: 7, flex: 'none' } }),
+          h('span', { style: { flex: 1 } }, `交接轮数：${rounds} 轮`),
+          h('span', { style: { opacity: 0.6 } }, pickOpen ? '▾' : '▸'),
         ),
-        setOpen
+        pickOpen
           ? h(
               'div',
-              { style: { padding: '2px 10px 6px', display: 'flex', flexWrap: 'wrap', gap: 4 } },
-              ...ROUND_CHOICES.map((n) =>
+              { style: { display: 'flex', flexWrap: 'wrap', gap: 4, padding: '0 10px 8px 25px' } },
+              ...ROUNDS_CHOICES.map((choice) =>
                 h(
                   'button',
                   {
-                    key: n,
+                    key: String(choice),
                     type: 'button',
-                    disabled: busy,
-                    onClick: (event) => {
+                    onClick: async (event) => {
                       event.stopPropagation()
-                      void setRounds(n)
+                      try {
+                        await saveHandoffRounds(sessionId, choice)
+                        setRounds(choice)
+                        setResult(`自动交接改为 ${choice} 轮`)
+                        setPickOpen(false)
+                      } catch (error) {
+                        setResult(`改轮数失败：${String(error?.message ?? error)}`)
+                      }
                     },
                     style: {
                       padding: '2px 8px',
-                      border: '1px solid currentColor',
-                      borderRadius: 10,
-                      background: 'transparent',
-                      opacity: n === rounds ? 1 : 0.6,
+                      borderRadius: 6,
+                      border: '1px solid rgba(127,127,127,0.4)',
+                      background: choice === rounds ? 'rgba(60,204,153,0.18)' : 'transparent',
+                      color: 'inherit',
+                      font: 'inherit',
                       cursor: 'pointer',
                     },
                   },
-                  `${n}`,
+                  String(choice),
                 ),
-              ),
-              h(
-                'button',
-                {
-                  type: 'button',
-                  disabled: busy,
-                  onClick: (event) => {
-                    event.stopPropagation()
-                    const custom = window.prompt('自动交接轮次（1–500）：', String(rounds))
-                    if (custom !== null) void setRounds(custom)
-                  },
-                  style: { padding: '2px 8px', border: '1px dashed currentColor', borderRadius: 10, cursor: 'pointer' },
-                },
-                '其他…',
               ),
             )
           : null,
-        result !== '' ? h('div', { style: { padding: '2px 10px', fontSize: 12, opacity: 0.75 } }, result) : null,
       )
     }
 
@@ -314,7 +329,12 @@ window.__ModuleLoader__.load({
       const reload = React.useCallback(() => {
         setState((current) => ({ ...current, loading: true, error: '' }))
         api(`/plugins/dsh-context-bridge/status?session=${encodeURIComponent(sessionId)}`)
-          .then((body) => setState({ loading: false, body, error: '' }))
+          .then((body) => {
+            if (typeof body?.handoffRounds === 'number' && Number.isFinite(body.handoffRounds)) {
+              setRounds(body.handoffRounds)
+            }
+            setState({ loading: false, body, error: '' })
+          })
           .catch((error) => setState({ loading: false, body: null, error: String(error?.message ?? error) }))
       }, [sessionId])
 
@@ -365,6 +385,42 @@ window.__ModuleLoader__.load({
         ['开关', body?.status ?? (state.loading ? '读取中…' : '—')],
         ['触发', autoOn ? `自动：${threshold} 轮一轮（也可手动）` : '手动（点按钮才执行）'],
         ['轮次', rounds],
+        [
+          '交接轮数',
+          h(
+            'span',
+            { style: { display: 'inline-flex', gap: 4, flexWrap: 'wrap' } },
+            ...ROUNDS_CHOICES.map((choice) =>
+              h(
+                'button',
+                {
+                  key: String(choice),
+                  type: 'button',
+                  title: `设为 ${choice} 轮自动交接（下一轮即生效，不用重启）`,
+                  onClick: async () => {
+                    try {
+                      await saveHandoffRounds(sessionId, choice)
+                      reload()
+                    } catch (error) {
+                      setResult(`改轮数失败：${String(error?.message ?? error)}`)
+                    }
+                  },
+                  style: {
+                    padding: '2px 8px',
+                    marginRight: 4,
+                    borderRadius: 6,
+                    border: '1px solid rgba(127,127,127,0.4)',
+                    background: choice === threshold ? 'rgba(60,204,153,0.18)' : 'transparent',
+                    color: 'inherit',
+                    font: 'inherit',
+                    cursor: 'pointer',
+                  },
+                },
+                String(choice),
+              ),
+            ),
+          ),
+        ],
         ['归档', body?.archiveDirPath ?? '—'],
         ['总线名', body?.busName ?? '（未注册）'],
       ]
@@ -449,9 +505,152 @@ window.__ModuleLoader__.load({
       )
     }
 
+    /**
+     * DOM 兜底（主路径，与 dsh-session-send 同源、同一套已验证机制）。
+     *
+     * 为什么需要它：菜单行只走 slots.register 时，链路经过
+     * guardedSlots → env.claim → reportEntryError，任何一环抛错都被静默吞掉，
+     * 症状正是「菜单行整行消失且无任何报错」（本插件 12-10 实测）。
+     * session-send 在 11-08/11-09 用这套兜底解决了同一个问题，机制在本宿主已验证。
+     *
+     * 11-09 渲染事故的三道防线原样保留：
+     *   1. 白名单：只认含「置顶会话 / 归档会话 / 复制 Session ID」的菜单，
+     *      模型选择菜单（同为 role=menu + menuitem）一律不碰；
+     *   2. 去重：slot 路径已渲染出行、或本兜底已插过行，不再插；
+     *   3. 只在菜单「出现」时插一次，不轮询、不自续帧。
+     */
+    function installDomFallback() {
+      if (typeof document === 'undefined' || typeof MutationObserver === 'undefined') return
+      const ATTR = 'data-dsh-bridge-menu-item'
+      let lastSessionId = ''
+
+      function findSessionId(node) {
+        let cur = node
+        for (let i = 0; i < 8 && cur; i += 1, cur = cur.parentElement) {
+          const key = cur?.getAttribute?.('data-row-key')
+          if (typeof key === 'string' && key.startsWith('session:')) return key.slice(8)
+        }
+        return ''
+      }
+
+      document.addEventListener('pointerdown', (event) => {
+        const id = findSessionId(event.target)
+        if (id !== '') lastSessionId = id
+      }, true)
+
+      async function refreshLabel(button, sessionId) {
+        const label = button.querySelector('[data-dsh-bridge-label]')
+        const setText = (t) => { if (label) label.textContent = t }
+        if (sessionId === '') { setText('上下文交接：无法确定会话'); return }
+        try {
+          const body = await api('/plugins/dsh-context-bridge/status?session=' + encodeURIComponent(sessionId))
+          const enabled = body?.enabled === true
+          setText('上下文交接：' + (enabled ? '交接可用' : '交接未开启（点开看原因）'))
+          button.dataset.enabled = enabled ? '1' : '0'
+        } catch (e) {
+          setText('上下文交接：' + (e?.message ?? '状态读取失败'))
+        }
+      }
+
+      function buildRow(menu, sessionId) {
+        if (menu.querySelector('[' + ATTR + ']') !== null) return
+        // slot 路径已渲染出行就不再插（防两行）
+        const slotRowPresent = Array.from(menu.querySelectorAll('[role="menuitem"]')).some((node) =>
+          (node.textContent || '').trim().startsWith('上下文交接'),
+        )
+        if (slotRowPresent) return
+        // 白名单：只认会话行菜单
+        const isSessionRowMenu = Array.from(menu.querySelectorAll('[role="menuitem"]')).some((node) => {
+          const label = (node.textContent || "").trim()
+          // 双语白名单：桌面 GUI 的 locale 可能是英文（官方标签
+          // zh=置顶会话/归档会话/复制 Session ID，en=Pin session/Archive
+          // session/Copy Session ID）。只认中文时，英文界面下白名单全不
+          // 命中，行永远不插 —— 12-10 排查时漏掉的 locale。
+          return (
+            label.startsWith('置顶会话') ||
+            label.startsWith('归档会话') ||
+            label.includes('Session ID') ||
+            label.startsWith('Pin session') ||
+            label.startsWith('Archive session') ||
+            label.startsWith('Rename session') ||
+            label.startsWith('Fork session')
+          )
+        })
+        if (!isSessionRowMenu) return
+        const reference = menu.querySelector('button[role="menuitem"]')
+        if (reference === null) return
+
+        const wrap = document.createElement("div")
+        wrap.setAttribute(ATTR, '1')
+        wrap.setAttribute('role', 'menuitem')
+        const button = document.createElement("button")
+        button.type = 'button'
+        button.setAttribute('role', 'menuitem')
+        Object.assign(button.style, {
+          display: 'flex', alignItems: 'center', gap: '8px', width: '100%',
+          padding: '6px 10px', border: 0, background: 'transparent',
+          color: 'inherit', font: 'inherit', textAlign: 'left', cursor: 'pointer',
+        })
+        const dot = document.createElement("span")
+        Object.assign(dot.style, { width: '7px', height: '7px', borderRadius: '50%', background: '#888', flex: 'none' })
+        const label = document.createElement("span")
+        label.setAttribute('data-dsh-bridge-label', '1')
+        label.textContent = '上下文交接：读取中…'
+        button.append(dot, label)
+        button.addEventListener("click", async (event) => {
+          event.stopPropagation()
+          label.textContent = '上下文交接：生成中…'
+          try {
+            const body = await api('/plugins/dsh-context-bridge/run', {
+              method: 'POST',
+              body: JSON.stringify({ session: sessionId }),
+            })
+            const name = typeof body?.name === 'string' && body.name !== '' ? ('（名「' + body.name + '」）') : ''
+            label.textContent = '上下文交接：已开新会话' + name
+            await revealNewSession(typeof body?.sessionId === 'string' ? body.sessionId : '')
+          } catch (e) {
+            label.textContent = '上下文交接：失败：' + (e?.message ?? e)
+          }
+        })
+        wrap.append(button)
+        // append 只发生在自建 wrap 上，wrap 挂进菜单容器 —— 与 session-send 同款；
+        // 白名单 + 去重保证不与 React 自激。
+        menu.append(wrap)
+        void refreshLabel(button, sessionId)
+      }
+
+      const observer = new MutationObserver((mutations) => {
+        for (const mutation of mutations) {
+          for (const node of mutation.addedNodes) {
+            if (node.nodeType !== 1) continue
+            if (node.getAttribute?.('role') === 'menu' || node.querySelector?.('[role="menu"]')) {
+              const menu = node.getAttribute?.('role') === 'menu' ? node : node.querySelector('[role="menu"]')
+              if (menu !== null) buildRow(menu, lastSessionId)
+            }
+          }
+        }
+      })
+      // observe document 而不是 body：document 在 body 之前就存在，
+      // bundle 早于 body 执行的极端时序也不会漏；rAF 自续帧是安全测试的禁用项。
+      observer.observe(document, { childList: true, subtree: true })
+    }
     return {
       inject: ['slots', 'uiWorkspace'],
       apply(ctx) {
+        // DOM 兜底先行（主路径）；slot 注册是次要路径（去重防两行）。
+        // 兜底自身任何异常都不许影响 slot 注册 —— 两条路互为备份。
+        try {
+          installDomFallback()
+        } catch (e) {
+          // document.body 尚未就绪等极端时序：挂到下一轮宏任务再试一次
+          setTimeout(() => {
+            try {
+              installDomFallback()
+            } catch {
+              // 两次都失败就只留 slot 路径
+            }
+          }, 0)
+        }
         const slots = ctx?.slots
         // 交接成功后切换到新会话的宿主能力；openSession(target) —— target 是 session id。
         openSessionInHost = typeof ctx?.uiWorkspace?.openSession === 'function'

@@ -22,6 +22,7 @@
  *   合规做法只有一条：交接文档交给 followup，宿主会把它排在第一轮 system/message 之后。
  */
 
+import { dirname } from 'node:path'
 import { readNames, nameIndex, nameOf, pickFreeName, writeName } from './bus-names.js'
 import {
   buildHandoff,
@@ -39,7 +40,7 @@ import { salientFacts } from './salient.js'
 import { modelDigest } from './summarizer.js'
 import { generateHandoffPromptFile, handoffFileSection } from './handoff-prompt.js'
 import { countTurns, hasRunningTurn } from './rounds.js'
-import { writeContextArchive } from './archive.js'
+import { archiveDirFor, writeContextArchive } from './archive.js'
 import { resolve } from './ctx-services.js'
 import { readManualSessionName, titleTextOf } from './session-name.js'
 
@@ -204,27 +205,42 @@ export function resolveAgentOptions(ctx, agent) {
   return undefined
 }
 
-/** 解析当前会话所属项目根：优先 workingDirectory，再退 agent.session.header.cwd，
- *  最后退会话持久化的 header.cwd（sessionQuery.observeSession —— 与宿主
- *  api-session-controller 同源，后台/非激活会话也能取到）。 */
+/**
+ * 解析当前会话所属项目根：会话所属工作区 > 会话持久化 header.cwd。
+ *
+ * 早先第一顺位是 `workingDirectory.get()` —— 它返回会话**当前** cwd。
+ * 2026-12-10 事故：会话 cwd 被漂移进 `.dsh-archive`（模型自己调了
+ * working_directory），交接把漂出去的目录当项目根：归档双层套娃、
+ * 新会话 cwd 也写漂出去的目录、宿主为它新建一个以归档目录命名的工作区，
+ * 之后每次交接都从漂出去的根出发 —— 代际自我延续，交接产物整个跑出项目。
+ * 工作区归属是会话**创建时**锚定的，cwd 漂移不改变它，所以排第一。
+ */
 export async function resolveProjectRoot(ctx, agent, sessionId) {
+  // ① 会话所属工作区（创建时锚定；cwd 漂移不影响归属）
   try {
-    const workingDirectory = resolve(ctx, 'workingDirectory')
-    if (typeof workingDirectory?.get === 'function') {
-      // 宿主的参数是 session 对象；会话 id 字符串在部分宿主上也接受，两种都试。
-      const candidates = [agent?.session, agent?.session?.id, agent?.id].filter((value) => value !== undefined)
-      for (const candidate of candidates) {
-        const dir = workingDirectory.get(candidate)
-        if (typeof dir === 'string' && dir.trim() !== '') return dir
-      }
+    const registry = resolve(ctx, 'workspaceRegistry')
+    const list =
+      typeof registry?.list === 'function'
+        ? registry.list()
+        : typeof registry?.entries === 'function'
+          ? Array.from(registry.entries().values())
+          : []
+    const id =
+      typeof sessionId === 'string' && sessionId.trim() !== ''
+        ? sessionId.trim()
+        : typeof agent?.session?.id === 'string'
+          ? agent.session.id
+          : ''
+    if (id !== '') {
+      const hit = list.find((workspace) => Array.isArray(workspace?.sessionIds) && workspace.sessionIds.includes(id))
+      if (hit !== undefined && typeof hit?.path === 'string' && hit.path.trim() !== '') return hit.path
     }
   } catch {
     // 继续退
   }
+  // ② 会话持久化头的 cwd（sessionQuery.observeSession —— 后台/非激活会话也能取到）
   const cwd = agent?.session?.header?.cwd
   if (typeof cwd === 'string' && cwd.trim() !== '') return cwd
-  // 会话不在本进程激活时（agent 拿不到或没有 header.cwd），从会话持久化数据兜底：
-  // sessionQuery.observeSession 返回的 header.cwd 与激活 session.header.cwd 同源。
   if (typeof sessionId === 'string' && sessionId.trim() !== '') {
     try {
       const observation = await readSessionObservation(ctx, sessionId)
@@ -448,6 +464,18 @@ export async function runHandoff(ctx, input) {
   const projectRoot = input.projectRoot ?? (await resolveProjectRoot(ctx, agent, sourceSessionId))
   if (projectRoot === undefined) {
     return { ok: false, detail: '无法确定源会话所属项目，交接中止' }
+  }
+
+  // 归档目录本身绝不能当项目根：cwd 漂移进 .dsh-archive 时（12-10 事故），
+  // 宿主会为漂出去的目录注册一个同名工作区，工作区归属解析就会把归档目录
+  // 当根返回 —— 归档双层套娃、新会话落进归档目录。判据用「父目录视角」：
+  // projectRoot 若恰好等于它父目录的归档目录，就是漂进去的归档目录本身。
+  const archiveDirPath = archiveDirFor(dirname(projectRoot), config.archiveDir)
+  if (projectRoot === archiveDirPath) {
+    return {
+      ok: false,
+      detail: `项目根解析成了归档目录（${projectRoot}），交接中止：请检查该会话 cwd 是否漂进了归档目录，移回项目根后再交接`,
+    }
   }
 
   const facts = await collectHandoffInput(ctx, {

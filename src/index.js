@@ -27,10 +27,11 @@
 
 import {
   CONFIG_DEFAULTS,
+  ROUNDS_CHOICES,
   describeConfig,
   normalizeRoot,
   readProjectConfig,
-  updateHandoffRounds,
+  writeHandoffRounds,
 } from './project-config.js'
 import { runHandoff, resolveProjectRoot } from './handoff-host.js'
 import { readNames, nameOf, namesPathFor } from './bus-names.js'
@@ -42,7 +43,7 @@ import { randomUUID } from 'node:crypto'
 
 export const name = 'dsh-context-bridge'
 export const description =
-  '会话交接：会话跑到 30 轮（可配）自动强制交接 —— 旧上下文完整归档、新会话接续、' +
+  '会话交接：会话跑到 30 轮（可配：菜单可选 15/20/25/30/40/50）自动强制交接 —— 旧上下文完整归档、新会话接续、' +
   '并用侧边栏手动名注册到会话总线；也可在会话行菜单里手动触发。'
 
 /** 不需要任何必需服务；其余全部 ctx.get 兜底。 */
@@ -77,16 +78,10 @@ async function projectRootOf(ctx, agent, sessionId) {
     const fromAgent = await resolveProjectRoot(ctx, agent, sessionId)
     if (fromAgent !== undefined) return fromAgent
   }
-  // 会话不在本进程激活时（只给了 id），退到宿主 cwd 服务；仍取不到就返回 undefined。
-  for (const key of ['cwd', 'defaultCwd']) {
-    try {
-      const value = get(ctx, key)
-      if (typeof value === 'string' && value.trim() !== '') return value
-    } catch {
-      // 继续
-    }
-  }
-  return undefined
+  // 不再退到宿主全局 cwd/defaultCwd：那是**进程**的工作目录，不是「这个会话的项目」。
+  // 拿它兜底等于拿一个全局值猜项目 —— 猜错就把交接产物写进别的项目（12-10 事故的放大器）。
+  // 会话未激活（只给了 id）时，resolveProjectRoot 内部会走 sessionQuery 的持久化头兜底。
+  return resolveProjectRoot(ctx, undefined, sessionId)
 }
 
 /**
@@ -305,6 +300,71 @@ export function routesFor(ctx, logger) {
         }
         const result = await manualHandoff(ctx, logger, { sessionId, projectRoot: root })
         return sendJson(res, result.ok ? 200 : 500, result)
+      },
+    },
+    {
+      // 菜单里的「交接轮数」写入口。只改 <项目>/.dsh-bridge.json 的 handoffRounds，
+      // 其它字段原样保留；文件坏了拒绝覆盖（覆盖等于悄悄丢用户手写的配置）。
+      // 改完下一轮 turn/end 就按新阈值判断 —— 自动交接每次判断前重读配置，不需要重启。
+      method: 'POST',
+      path: '/plugins/dsh-context-bridge/config',
+      async handler(req, res) {
+        const body = await readBody(req)
+        const sessionId = typeof body.session === 'string' ? body.session.trim() : ''
+        const roundsRaw = body.handoffRounds
+        const rounds = typeof roundsRaw === 'number' ? roundsRaw : Number(roundsRaw)
+        if (!Number.isFinite(rounds)) {
+          return sendJson(res, 400, {
+            error: {
+              code: 'E_ROUNDS',
+              message: `handoffRounds 必须是数字（可选 ${ROUNDS_CHOICES.join('/')}）`,
+            },
+          })
+        }
+        let root = ''
+        if (typeof body.project === 'string' && body.project.trim() !== '') {
+          try {
+            root = normalizeRoot(body.project)
+          } catch (error) {
+            return sendJson(res, 400, { error: { code: 'E_PROJECT', message: String(error) } })
+          }
+        } else {
+          if (sessionId === '') {
+            return sendJson(res, 400, { error: { code: 'E_SESSION', message: '缺少 session 或 project' } })
+          }
+          const agent = get(ctx, 'agents')?.get?.(sessionId)
+          root = (await projectRootOf(ctx, agent, sessionId)) ?? ''
+          if (root === '') {
+            return sendJson(res, 400, { error: { code: 'E_PROJECT', message: '无法确定会话所属项目' } })
+          }
+        }
+        try {
+          const written = await writeHandoffRounds(root, rounds)
+          logger?.info?.(
+            `[dsh-context-bridge] 交接轮数改为 ${written.handoffRounds}（${written.file}，${written.created ? '新建' : '已更新'}）`,
+          )
+          return sendJson(res, 200, { ok: true, ...written, projectRoot: root })
+        } catch (error) {
+          return sendJson(res, 409, { error: { code: 'E_CONFIG', message: String(error) } })
+        }
+      },
+    },
+    {
+      // 菜单要展示可选项与当前值，这里给一份最小的「配置视图」：
+      // 不暴露路径细节，只给轮数与自动交接开关（前端据此渲染选择器）。
+      method: 'GET',
+      path: '/plugins/dsh-context-bridge/rounds',
+      async handler(req, res) {
+        const url = new URL(String(req.url ?? '/'), 'http://x')
+        const sessionId = url.searchParams.get('session')?.trim() ?? ''
+        const agent = sessionId === '' ? undefined : get(ctx, 'agents')?.get?.(sessionId)
+        const root = (await projectRootOf(ctx, agent, sessionId)) ?? ''
+        const config = root === '' ? { ...CONFIG_DEFAULTS } : await readProjectConfig(root)
+        return sendJson(res, 200, {
+          choices: ROUNDS_CHOICES,
+          handoffRounds: config.handoffRounds ?? CONFIG_DEFAULTS.handoffRounds,
+          autoHandoff: config.autoHandoff !== false,
+        })
       },
     },
   ]

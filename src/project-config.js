@@ -12,9 +12,8 @@
  */
 
 import { existsSync, statSync } from 'node:fs'
-import { readFile, writeFile, mkdir } from 'node:fs/promises'
-import { dirname } from 'node:path'
-import { join } from 'node:path'
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
 
 export const CONFIG_FILE = '.dsh-bridge.json'
 
@@ -31,7 +30,8 @@ const DEFAULTS = {
   openNewSession: true,
   /** 自动交接：跑到 handoffRounds 轮就强制交接（默认开）。显式 false = 只留手动。 */
   autoHandoff: true,
-  /** 自动交接阈值（轮）。默认 30；改它下一轮即生效，无需重启。 */
+  /** 自动交接阈值（轮）。默认 30（12-10 用户要求从 15 提到 30，减少频繁换会话）；
+   *  改它下一轮即生效，无需重启。 */
   handoffRounds: 30,
   /**
    * 一轮怎么算（v0.5.0）：
@@ -92,6 +92,44 @@ export function normalizeRoot(value) {
 
 export function configPathFor(projectRoot) {
   return join(projectRoot, CONFIG_FILE)
+}
+
+/** 菜单里可选交接轮数（预设）。自定义值仍可直接改 .dsh-bridge.json。 */
+export const ROUNDS_CHOICES = Object.freeze([15, 20, 25, 30, 40, 50])
+
+/**
+ * 只改一个项目的 handoffRounds，其余字段原样保留（菜单「交接轮数」用）。
+ *
+ * 三条原则与 dsh-session-send 的项目开关一致：
+ *   · 文件不存在 → 新建，只写需要的字段；
+ *   · 文件存在 → 读出来改一个键再写回，绝不覆盖用户手写的其它设置；
+ *   · 文件坏了 → 抛出，**不写**。覆盖坏文件等于悄悄丢掉用户写的内容。
+ * 原子写（tmp + rename）：中途失败不留半个 JSON。
+ */
+export async function writeHandoffRounds(projectRoot, rounds) {
+  const value = pickNumber(rounds, DEFAULTS.handoffRounds, 1, 500)
+  const file = configPathFor(projectRoot)
+  const created = !existsSync(file)
+  let block = {}
+  if (!created) {
+    const raw = await readFile(file, 'utf8')
+    if (raw.trim() !== '') {
+      try {
+        const parsed = JSON.parse(raw)
+        if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) block = parsed
+        else throw new Error('配置根节点不是对象')
+      } catch (error) {
+        throw new Error(`${CONFIG_FILE} 无法解析，拒绝覆盖（请先手工修好）：${String(error)}`)
+      }
+    }
+  }
+  block.handoffRounds = value
+  const text = JSON.stringify(block, null, 2) + '\n'
+  const temporary = `${file}.${process.pid}.${Date.now()}.tmp`
+  await mkdir(dirname(file), { recursive: true })
+  await writeFile(temporary, text, 'utf8')
+  await rename(temporary, file)
+  return { file, handoffRounds: value, created }
 }
 
 function pickNumber(value, fallback, min, max) {
