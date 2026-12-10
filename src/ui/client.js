@@ -322,8 +322,12 @@ window.__ModuleLoader__.load({
       )
     }
 
+    // 只声明 slots：宿主没有「uiWorkspace」这个客户端服务（全宿主扫描确认无提供方），
+    // 声明了它 runner 会把整个包 park 掉 —— apply 不跑，菜单行/面板图标全部静默消失
+    // （dsh-session-send 11-08 用同样的方式丢过菜单，教训同源）。
+    // openSession 仍尝试运行时读取：有则用，没有就走下面的 URL 兜底。
     return {
-      inject: ['slots', 'uiWorkspace'],
+      inject: ['slots'],
       apply(ctx) {
         const slots = ctx?.slots
         // 交接成功后切换到新会话的宿主能力；openSession(target) —— target 是 session id。

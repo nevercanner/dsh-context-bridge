@@ -38,7 +38,8 @@ function ctxOf({ projectRoot, agents, agentDefaultModel }) {
         return observation
       },
     },
-    workingDirectory: { get: () => projectRoot },
+    // 项目根走「会话所属工作区」解析（12-10 起不再读 workingDirectory 当前 cwd）
+    workspaceRegistry: { list: () => [{ path: projectRoot, sessionIds: ["session-src"] }] },
     sessionTitle: { current: () => '标题' },
     ...(agentDefaultModel === undefined ? {} : { agentDefaultModel }),
   }

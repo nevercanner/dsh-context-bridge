@@ -1,9 +1,9 @@
 import test, { after } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtemp, mkdir, writeFile, rm, readFile, readdir } from 'node:fs/promises'
-import { join } from 'node:path'
+import { join, sep } from 'node:path'
 import { tmpdir } from 'node:os'
-import { makeSessionId, runHandoff, seedAndWake } from '../src/handoff-host.js'
+import { makeSessionId, resolveProjectRoot, runHandoff, seedAndWake } from '../src/handoff-host.js'
 import { readNames } from '../src/bus-names.js'
 import { readHandoffRecords } from '../src/handoff-file.js'
 
@@ -47,6 +47,11 @@ function fakeCtx(overrides = {}) {
     },
     tokenMeter: { measure: () => ({ totalTokens: 1 }) },
     workingDirectory: { get: () => overrides.projectRoot ?? 'D:\\openclaw-data\\demo' },
+    // 12-10 起项目根按「会话所属工作区」解析：默认给 session-src 一个 demo 工作区，
+    // 需要「找不到项目根」的用例显式传 workspaceRegistry: undefined 关掉它。
+    workspaceRegistry: {
+      list: () => [{ path: overrides.projectRoot ?? 'D:\\openclaw-data\\demo', sessionIds: ['session-src'] }],
+    },
     sessionTitle: { current: () => '会话标题' },
     ...overrides.services,
   }
@@ -181,7 +186,7 @@ test('runHandoff 建空会话并投递交接文档', async () => {
     })
     const result = await runHandoff(ctx, {
       sourceSessionId: 'session-src',
-      agent: { session: { id: 'session-src' } },
+      agent: { session: { id: 'session-src', header: { cwd: dir } } },
       config: { todoLimit: 12, recentTurns: 3 },
       randomUUID: () => 'fixed',
     })
@@ -211,6 +216,7 @@ test('runHandoff 建会话后把新会话 attach 进 workspace（否则侧栏项
     }
     const workspace = {
       path: dir,
+      sessionIds: ['session-src'],
       async attachSession(sessionId) {
         attached.push(sessionId)
       },
@@ -368,7 +374,7 @@ test('runHandoff 归档写盘失败时整体中止：不建会话、不登记总
     })
     const result = await runHandoff(ctx, {
       sourceSessionId: 'session-src',
-      agent: { session: { id: 'session-src' } },
+      agent: { session: { id: 'session-src', header: { cwd: dir } } },
       // 合法的项目根，但归档目录是一个已存在的**文件** → mkdir 必然 ENOTDIR
       config: { archiveDir: 'not-a-dir' },
       randomUUID: () => 'abort1',
@@ -386,7 +392,7 @@ test('runHandoff 归档写盘失败时整体中止：不建会话、不登记总
 })
 
 test('runHandoff 找不到项目根时明确失败，不建会话', async () => {
-  const ctx = fakeCtx({ services: { workingDirectory: undefined } })
+  const ctx = fakeCtx({ services: { workingDirectory: undefined, workspaceRegistry: undefined } })
   const result = await runHandoff(ctx, { sourceSessionId: 'session-src', agent: {}, config: {} })
   assert.equal(result.ok, false)
   assert.ok(result.detail.includes('项目'))
@@ -463,5 +469,107 @@ test('runHandoff: agent 未激活 + workingDirectory 拿不到时，从会话持
     assert.equal(result.sessionId, 'session-bg1')
   } finally {
     await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('resolveProjectRoot：会话所属工作区优先于漂出项目的 cwd（12-10 事故回归）', async () => {
+  const project = await mkdtemp(join(tmpdir(), 'bridge-ws-'))
+  const drifted = join(project, '.dsh-archive')
+  try {
+    const ctx = fakeCtx({
+      services: {
+        workspaceRegistry: { list: () => [{ path: project, sessionIds: ['session-drift'] }] },
+        sessionQuery: {
+          async observeSession() {
+            const observation = { header: { cwd: drifted }, events: [] }
+            observation[Symbol.dispose] = () => {}
+            return observation
+          },
+        },
+      },
+    })
+    const root = await resolveProjectRoot(ctx, { session: { id: 'session-drift', header: { cwd: drifted } } }, 'session-drift')
+    assert.equal(root, project, '工作区归属应当压过漂进归档目录的 cwd')
+  } finally {
+    await rm(project, { recursive: true, force: true })
+  }
+})
+
+test('runHandoff：项目根解析成归档目录时明确中止，不建会话（防套娃）', async () => {
+  const project = await mkdtemp(join(tmpdir(), 'bridge-arch-'))
+  const archive = join(project, '.dsh-archive')
+  const created = []
+  try {
+    const ctx = fakeCtx({
+      services: {
+        agents: {
+          async create(options) {
+            created.push(options)
+            return { agent: { id: options.sessionId } }
+          },
+          get: () => undefined,
+        },
+        workspaceRegistry: { list: () => [{ path: archive, sessionIds: ['session-a'] }] },
+        sessionQuery: {
+          async observeSession() {
+            const observation = { header: { cwd: archive }, events: [] }
+            observation[Symbol.dispose] = () => {}
+            return observation
+          },
+        },
+      },
+    })
+    const result = await runHandoff(ctx, {
+      sourceSessionId: 'session-a',
+      agent: { session: { id: 'session-a', header: { cwd: archive } } },
+      config: {},
+    })
+    assert.equal(result.ok, false, '归档目录当根必须中止')
+    assert.ok(result.detail.includes('归档目录'), 'detail 应指明归档目录：' + result.detail)
+    assert.equal(created.length, 0, '不应建新会话')
+  } finally {
+    await rm(project, { recursive: true, force: true })
+  }
+})
+
+test('runHandoff：cwd 漂进归档目录时，交接仍锚在会话所属工作区（12-10 事故端到端）', async () => {
+  const project = await mkdtemp(join(tmpdir(), 'bridge-drift-'))
+  const archive = join(project, '.dsh-archive')
+  const created = []
+  try {
+    const ctx = fakeCtx({
+      services: {
+        agents: {
+          async create(options) {
+            created.push(options)
+            return { agent: { id: options.sessionId } }
+          },
+          get: () => undefined,
+        },
+        workspaceRegistry: { list: () => [{ path: project, sessionIds: ['session-drift'] }] },
+        sessionQuery: {
+          async observeSession() {
+            const observation = {
+              header: { cwd: archive },
+              events: [{ type: 'user/message', data: { turn: 1, message: { role: 'user', content: [{ type: 'text', text: '继续' }] } } }],
+            }
+            observation[Symbol.dispose] = () => {}
+            return observation
+          },
+        },
+      },
+    })
+    const result = await runHandoff(ctx, {
+      sourceSessionId: 'session-drift',
+      agent: { session: { id: 'session-drift', header: { cwd: archive } } },
+      config: {},
+      randomUUID: () => 'd1',
+    })
+    assert.equal(result.ok, true, '应完成交接：' + result.detail)
+    assert.equal(created[0].meta.cwd, project, '新会话 cwd 必须是会话所属工作区，不是漂出去的归档目录')
+    assert.ok(result.archiveFile.startsWith(join(project, '.dsh-archive')), '归档应落在项目内')
+    assert.ok(!result.archiveFile.includes('.dsh-archive' + sep + '.dsh-archive'), '归档不应双层套娃')
+  } finally {
+    await rm(project, { recursive: true, force: true })
   }
 })

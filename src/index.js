@@ -71,16 +71,10 @@ async function projectRootOf(ctx, agent, sessionId) {
     const fromAgent = await resolveProjectRoot(ctx, agent, sessionId)
     if (fromAgent !== undefined) return fromAgent
   }
-  // 会话不在本进程激活时（只给了 id），退到宿主 cwd 服务；仍取不到就返回 undefined。
-  for (const key of ['cwd', 'defaultCwd']) {
-    try {
-      const value = get(ctx, key)
-      if (typeof value === 'string' && value.trim() !== '') return value
-    } catch {
-      // 继续
-    }
-  }
-  return undefined
+  // 不再退到宿主全局 cwd/defaultCwd：那是**进程**的工作目录，不是「这个会话的项目」。
+  // 拿它兜底等于拿一个全局值猜项目 —— 猜错就把交接产物写进别的项目（12-10 事故的放大器）。
+  // 会话未激活（只给了 id）时，resolveProjectRoot 内部会走 sessionQuery 的持久化头兜底。
+  return resolveProjectRoot(ctx, undefined, sessionId)
 }
 
 /**

@@ -85,6 +85,8 @@ async function main() {
         }
       }
       if (name === 'workingDirectory') return { get: () => dir }
+      // 12-10 起项目根按「会话所属工作区」解析：手动/自动两条用例的会话都挂在 dir 这个工作区
+      if (name === 'workspaceRegistry') return { list: () => [{ path: dir, sessionIds: ['session-src', 'session-auto'] }] }
       if (name === 'cwd') return dir
       if (name === 'sessionQuery') {
         return {
