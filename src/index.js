@@ -255,36 +255,6 @@ export function routesFor(ctx, logger) {
     },
     {
       method: 'POST',
-      path: '/plugins/dsh-context-bridge/config',
-      async handler(req, res) {
-        const body = await readBody(req)
-        const sessionId = typeof body.session === 'string' ? body.session.trim() : ''
-        const agents = get(ctx, 'agents')
-        const agent = sessionId === '' ? undefined : agents?.get?.(sessionId)
-        let root = typeof body.project === 'string' && body.project.trim() !== '' ? body.project.trim() : undefined
-        root ??= await projectRootOf(ctx, agent, sessionId)
-        if (root === undefined || root === '') {
-          return sendJson(res, 400, { error: { code: 'E_PROJECT', message: '无法确定该会话所属项目' } })
-        }
-        const rounds = body.handoffRounds ?? body.rounds
-        if (rounds === undefined || rounds === null || rounds === '') {
-          return sendJson(res, 400, { error: { code: 'E_ROUNDS', message: '缺少 handoffRounds' } })
-        }
-        const result = await updateHandoffRounds(root, rounds)
-        if (!result.ok) {
-          return sendJson(res, 400, { error: { code: 'E_CONFIG', message: result.reason } })
-        }
-        return sendJson(res, 200, {
-          ok: true,
-          handoffRounds: result.handoffRounds,
-          status: describeConfig(result.config),
-          projectRoot: root,
-          sessionId,
-        })
-      },
-    },
-    {
-      method: 'POST',
       path: '/plugins/dsh-context-bridge/run',
       async handler(req, res) {
         const body = await readBody(req)

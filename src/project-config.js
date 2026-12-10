@@ -226,47 +226,4 @@ export function describeConfig(config) {
   return `已开启（${auto}）`
 }
 
-/**
- * 更新某个项目的 handoffRounds（UI 菜单/面板改阈值走这里）。
- *
- * 只改这一个键，其余配置原样保留；写盘前先规范化，保证写出去的值在 1–500 之间。
- * 写完立刻生效：auto-handoff 每次判断前都会重新 readProjectConfig，没有缓存。
- *
- * @returns {Promise<{ok: true, handoffRounds: number, config: object}|{ok: false, reason: string}>}
- */
-export async function updateHandoffRounds(projectRoot, value) {
-  let root
-  try {
-    root = normalizeRoot(projectRoot)
-  } catch (error) {
-    return { ok: false, reason: String(error?.message ?? error) }
-  }
-  const file = configPathFor(root)
-  let current = {}
-  try {
-    const raw = await readFile(file, 'utf8')
-    if (raw.trim() !== '') {
-      const parsed = JSON.parse(raw)
-      if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) current = parsed
-    }
-  } catch {
-    // 损坏或不存在：按默认配置重建，只保留这一项明确改过的值
-  }
-  const candidate = typeof value === 'string' && value.trim() !== '' ? Number(value) : value
-  if (typeof candidate !== 'number' || !Number.isFinite(candidate)) {
-    return { ok: false, reason: 'handoffRounds 必须是 1–500 的数字' }
-  }
-  const rounds = pickNumber(candidate, DEFAULTS.handoffRounds, 1, 500)
-  const merged = normalizeConfig({ ...current, handoffRounds: rounds })
-  // 保留用户原本写在文件里的其它键（含未在 DEFAULTS 里声明的扩展字段）
-  const next = { ...current, handoffRounds: merged.handoffRounds }
-  try {
-    await mkdir(dirname(file), { recursive: true })
-    await writeFile(file, JSON.stringify(next, null, 2) + '\n', 'utf8')
-  } catch (error) {
-    return { ok: false, reason: `写配置失败：${String(error?.message ?? error)}` }
-  }
-  return { ok: true, handoffRounds: merged.handoffRounds, config: { ...merged, path: file, present: true } }
-}
-
 export const CONFIG_DEFAULTS = DEFAULTS

@@ -141,7 +141,6 @@ window.__ModuleLoader__.load({
               enabled: body?.enabled === true,
               status: String(body?.status ?? ''),
               name: String(body?.busName ?? ''),
-              rounds: typeof body?.handoffRounds === 'number' ? body.handoffRounds : 30,
             })
           })
           .catch((error) => {
@@ -213,39 +212,11 @@ window.__ModuleLoader__.load({
         },
         h(Dot, { on: state.enabled }),
         h(
-          'button',
+          'span',
           {
-            type: 'button',
-            role: 'menuitem',
-            disabled: busy || sessionId === '',
-            title,
-            onClick: (event) => {
-              event.stopPropagation()
-              void run()
-            },
-            style: {
-              display: 'flex',
-              alignItems: 'center',
-              gap: 8,
-              width: '100%',
-              padding: '6px 10px',
-              border: 0,
-              background: 'transparent',
-              color: 'inherit',
-              font: 'inherit',
-              textAlign: 'left',
-              cursor: busy ? 'progress' : 'pointer',
-              opacity: busy || sessionId === '' ? 0.6 : 1,
-            },
+            style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
           },
-          h(Dot, { on: state.enabled }),
-          h(
-            'span',
-            {
-              style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
-            },
-            label,
-          ),
+          label,
         ),
         ),
         // ── 交接轮数行：点一下展开 15/20/25/30/40/50 选择 ──
@@ -449,37 +420,7 @@ window.__ModuleLoader__.load({
           : null,
         h(
           'div',
-          { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' } },
-          h(
-            'label',
-            { style: { fontSize: 13 } },
-            '自动交接轮次 ',
-            h(
-              'select',
-              {
-                value: [15, 20, 25, 30].includes(threshold) ? threshold : 'custom',
-                disabled: busy || state.loading || sessionId === '',
-                onChange: (event) => void (async () => {
-                  if (event.target.value === 'custom') return
-                  try {
-                    await api('/plugins/dsh-context-bridge/config', {
-                      method: 'POST',
-                      body: JSON.stringify({ session: sessionId, handoffRounds: Number(event.target.value) }),
-                    })
-                    reload()
-                  } catch (error) {
-                    setResult(`设置失败：${String(error?.message ?? error)}`)
-                  }
-                })(),
-                style: { padding: '4px 6px' },
-              },
-              h('option', { value: 15 }, '15 轮'),
-              h('option', { value: 20 }, '20 轮'),
-              h('option', { value: 25 }, '25 轮'),
-              h('option', { value: 30 }, '30 轮'),
-              h('option', { value: 'custom' }, `${threshold} 轮（自定义）`),
-            ),
-          ),
+          { style: { display: 'flex', gap: 8 } },
           h(
             'button',
             {
