@@ -379,7 +379,19 @@ window.__ModuleLoader__.load({
         // 白名单：只认会话行菜单
         const isSessionRowMenu = Array.from(menu.querySelectorAll('[role="menuitem"]')).some((node) => {
           const label = (node.textContent || "").trim()
-          return label.startsWith('置顶会话') || label.startsWith('归档会话') || label.includes('Session ID')
+          // 双语白名单：桌面 GUI 的 locale 可能是英文（官方标签
+          // zh=置顶会话/归档会话/复制 Session ID，en=Pin session/Archive
+          // session/Copy Session ID）。只认中文时，英文界面下白名单全不
+          // 命中，行永远不插 —— 12-10 排查时漏掉的 locale。
+          return (
+            label.startsWith('置顶会话') ||
+            label.startsWith('归档会话') ||
+            label.includes('Session ID') ||
+            label.startsWith('Pin session') ||
+            label.startsWith('Archive session') ||
+            label.startsWith('Rename session') ||
+            label.startsWith('Fork session')
+          )
         })
         if (!isSessionRowMenu) return
         const reference = menu.querySelector('button[role="menuitem"]')
