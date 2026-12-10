@@ -435,13 +435,27 @@ window.__ModuleLoader__.load({
           }
         }
       })
-      observer.observe(document.body, { childList: true, subtree: true })
+      // observe document 而不是 body：document 在 body 之前就存在，
+      // bundle 早于 body 执行的极端时序也不会漏；rAF 自续帧是安全测试的禁用项。
+      observer.observe(document, { childList: true, subtree: true })
     }
     return {
       inject: ['slots', 'uiWorkspace'],
       apply(ctx) {
-        // DOM 兜底先行（主路径）；slot 注册是次要路径（去重防两行）
-        installDomFallback()
+        // DOM 兜底先行（主路径）；slot 注册是次要路径（去重防两行）。
+        // 兜底自身任何异常都不许影响 slot 注册 —— 两条路互为备份。
+        try {
+          installDomFallback()
+        } catch (e) {
+          // document.body 尚未就绪等极端时序：挂到下一轮宏任务再试一次
+          setTimeout(() => {
+            try {
+              installDomFallback()
+            } catch {
+              // 两次都失败就只留 slot 路径
+            }
+          }, 0)
+        }
         const slots = ctx?.slots
         // 交接成功后切换到新会话的宿主能力；openSession(target) —— target 是 session id。
         openSessionInHost = typeof ctx?.uiWorkspace?.openSession === 'function'
