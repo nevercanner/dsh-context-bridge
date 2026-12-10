@@ -1,12 +1,12 @@
 {
   "name": "@fller/dsh-context-bridge",
-  "version": "0.9.6",
+  "version": "0.9.7",
   "description": "会话交接：跑到 15 轮（可配）自动强制交接——旧上下文完整归档、交接文档带原始要求与工具轨迹并指向归档、新会话用侧边栏会话名注册总线；也支持手动触发。",
   "type": "module",
-  "main": "src/index.js",
+  "main": "lib/index.js",
   "exports": {
-    ".": "./src/index.js",
-    "./client": "./src/ui/client.js",
+    ".": "./lib/index.js",
+    "./client": "./lib/client.js",
     "./package.json": "./package.json"
   },
   "icon": "assets/icon.svg",
@@ -26,6 +26,7 @@
     "agent"
   ],
   "files": [
+    "lib",
     "src",
     "types",
     "assets",
@@ -52,6 +53,7 @@
   },
   "scripts": {
     "build": "node scripts/build.mjs",
+    "prepare": "node scripts/build.mjs",
     "test": "node --test tests/*.test.mjs",
     "check": "node --check src/index.js && node --check src/ui/client.js && npm test",
     "verify": "node scripts/verify-host.mjs"
