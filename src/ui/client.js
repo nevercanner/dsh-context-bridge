@@ -322,9 +322,126 @@ window.__ModuleLoader__.load({
       )
     }
 
+    /**
+     * DOM 兜底（主路径，与 dsh-session-send 同源、同一套已验证机制）。
+     *
+     * 为什么需要它：菜单行只走 slots.register 时，链路经过
+     * guardedSlots → env.claim → reportEntryError，任何一环抛错都被静默吞掉，
+     * 症状正是「菜单行整行消失且无任何报错」（本插件 12-10 实测）。
+     * session-send 在 11-08/11-09 用这套兜底解决了同一个问题，机制在本宿主已验证。
+     *
+     * 11-09 渲染事故的三道防线原样保留：
+     *   1. 白名单：只认含「置顶会话 / 归档会话 / 复制 Session ID」的菜单，
+     *      模型选择菜单（同为 role=menu + menuitem）一律不碰；
+     *   2. 去重：slot 路径已渲染出行、或本兜底已插过行，不再插；
+     *   3. 只在菜单「出现」时插一次，不轮询、不自续帧。
+     */
+    function installDomFallback() {
+      if (typeof document === 'undefined' || typeof MutationObserver === 'undefined') return
+      const ATTR = 'data-dsh-bridge-menu-item'
+      let lastSessionId = ''
+
+      function findSessionId(node) {
+        let cur = node
+        for (let i = 0; i < 8 && cur; i += 1, cur = cur.parentElement) {
+          const key = cur?.getAttribute?.('data-row-key')
+          if (typeof key === 'string' && key.startsWith('session:')) return key.slice(8)
+        }
+        return ''
+      }
+
+      document.addEventListener('pointerdown', (event) => {
+        const id = findSessionId(event.target)
+        if (id !== '') lastSessionId = id
+      }, true)
+
+      async function refreshLabel(button, sessionId) {
+        const label = button.querySelector('[data-dsh-bridge-label]')
+        const setText = (t) => { if (label) label.textContent = t }
+        if (sessionId === '') { setText('上下文交接：无法确定会话'); return }
+        try {
+          const body = await api('/plugins/dsh-context-bridge/status?session=' + encodeURIComponent(sessionId))
+          const enabled = body?.enabled === true
+          setText('上下文交接：' + (enabled ? '交接可用' : '交接未开启（点开看原因）'))
+          button.dataset.enabled = enabled ? '1' : '0'
+        } catch (e) {
+          setText('上下文交接：' + (e?.message ?? '状态读取失败'))
+        }
+      }
+
+      function buildRow(menu, sessionId) {
+        if (menu.querySelector('[' + ATTR + ']') !== null) return
+        // slot 路径已渲染出行就不再插（防两行）
+        const slotRowPresent = Array.from(menu.querySelectorAll('[role="menuitem"]')).some((node) =>
+          (node.textContent || '').trim().startsWith('上下文交接'),
+        )
+        if (slotRowPresent) return
+        // 白名单：只认会话行菜单
+        const isSessionRowMenu = Array.from(menu.querySelectorAll('[role="menuitem"]')).some((node) => {
+          const label = (node.textContent || "").trim()
+          return label.startsWith('置顶会话') || label.startsWith('归档会话') || label.includes('Session ID')
+        })
+        if (!isSessionRowMenu) return
+        const reference = menu.querySelector('button[role="menuitem"]')
+        if (reference === null) return
+
+        const wrap = document.createElement("div")
+        wrap.setAttribute(ATTR, '1')
+        wrap.setAttribute('role', 'menuitem')
+        const button = document.createElement("button")
+        button.type = 'button'
+        button.setAttribute('role', 'menuitem')
+        Object.assign(button.style, {
+          display: 'flex', alignItems: 'center', gap: '8px', width: '100%',
+          padding: '6px 10px', border: 0, background: 'transparent',
+          color: 'inherit', font: 'inherit', textAlign: 'left', cursor: 'pointer',
+        })
+        const dot = document.createElement("span")
+        Object.assign(dot.style, { width: '7px', height: '7px', borderRadius: '50%', background: '#888', flex: 'none' })
+        const label = document.createElement("span")
+        label.setAttribute('data-dsh-bridge-label', '1')
+        label.textContent = '上下文交接：读取中…'
+        button.append(dot, label)
+        button.addEventListener("click", async (event) => {
+          event.stopPropagation()
+          label.textContent = '上下文交接：生成中…'
+          try {
+            const body = await api('/plugins/dsh-context-bridge/run', {
+              method: 'POST',
+              body: JSON.stringify({ session: sessionId }),
+            })
+            const name = typeof body?.name === 'string' && body.name !== '' ? ('（名「' + body.name + '」）') : ''
+            label.textContent = '上下文交接：已开新会话' + name
+            await revealNewSession(typeof body?.sessionId === 'string' ? body.sessionId : '')
+          } catch (e) {
+            label.textContent = '上下文交接：失败：' + (e?.message ?? e)
+          }
+        })
+        wrap.append(button)
+        // append 只发生在自建 wrap 上，wrap 挂进菜单容器 —— 与 session-send 同款；
+        // 白名单 + 去重保证不与 React 自激。
+        menu.append(wrap)
+        void refreshLabel(button, sessionId)
+      }
+
+      const observer = new MutationObserver((mutations) => {
+        for (const mutation of mutations) {
+          for (const node of mutation.addedNodes) {
+            if (node.nodeType !== 1) continue
+            if (node.getAttribute?.('role') === 'menu' || node.querySelector?.('[role="menu"]')) {
+              const menu = node.getAttribute?.('role') === 'menu' ? node : node.querySelector('[role="menu"]')
+              if (menu !== null) buildRow(menu, lastSessionId)
+            }
+          }
+        }
+      })
+      observer.observe(document.body, { childList: true, subtree: true })
+    }
     return {
       inject: ['slots', 'uiWorkspace'],
       apply(ctx) {
+        // DOM 兜底先行（主路径）；slot 注册是次要路径（去重防两行）
+        installDomFallback()
         const slots = ctx?.slots
         // 交接成功后切换到新会话的宿主能力；openSession(target) —— target 是 session id。
         openSessionInHost = typeof ctx?.uiWorkspace?.openSession === 'function'
