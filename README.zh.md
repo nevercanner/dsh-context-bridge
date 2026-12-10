@@ -2,21 +2,25 @@
 
 # dsh-context-bridge
 
-DSH 会话**自动交接**。会话跑到 **15 轮**（`handoffRounds`，可改）时，插件在那一轮的 `turn/end` 上强制交接一次：把旧会话的**完整上下文**（系统提示、user/assistant 历史、tool/result）序列化归档成一份 JSON，把「当前目标 / 已做到哪 / 下一步 / 项目事实」压成一份交接文档投给新会话，用**侧边栏里的会话名**把新会话注册到会话总线，最后把旧会话从活跃列表里归档。手动触发（菜单 / 面板按钮）仍然保留。
+DSH 会话**自动交接**。会话跑到 **30 轮**（`handoffRounds`，可改）时，插件在那一轮的 `turn/end` 上强制交接一次：把旧会话的**完整上下文**（系统提示、user/assistant 历史、tool/result）序列化归档成一份 JSON，把「当前目标 / 已做到哪 / 下一步 / 项目事实」压成一份交接文档投给新会话，用**侧边栏里的会话名**把新会话注册到会话总线，最后把旧会话从活跃列表里归档。手动触发（菜单 / 面板按钮）仍然保留。
 
 **为什么按轮次而不是按 token**：token 用量随工具输出剧烈抖动，同一个阈值在两个会话上意味着完全不同的工作量；轮次是宿主自己维护的序号（`turn/start` 的 `turn`），语义稳定、可复现、不需要插件维护任何计数器状态。
 
-**阈值热改**：每次判断前都重读 `<项目>/.dsh-bridge.json`，插件里没有任何配置缓存 —— 会话中途把 `handoffRounds` 从 15 改成 20，下一轮就按 20 走，不用重启。
+**阈值热改**：每次判断前都重读 `<项目>/.dsh-bridge.json`，插件里没有任何配置缓存 —— 会话中途把 `handoffRounds` 从 30 改成 40，下一轮就按 40 走，不用重启。
 
-默认**开启**：没有配置文件也能用（15 轮 + `.dsh-archive` 归档）。要关掉某个项目的自动交接，写 `{"autoHandoff": false}`；要关掉整个插件，写 `{"enabled": false}`。
+默认**开启**：没有配置文件也能用（30 轮 + `.dsh-archive` 归档）。要关掉某个项目的自动交接，写 `{"autoHandoff": false}`；要关掉整个插件，写 `{"enabled": false}`。
 
 ---
+
+## 菜单里改交接轮数
+
+会话行「…」菜单和交接面板都提供轮数选择：**15 / 20 / 25 / 30 / 40 / 50**。点一下即写入本项目的 `.dsh-bridge.json`（只改 `handoffRounds`，用户手写的其它字段原样保留），下一轮 `turn/end` 就按新阈值判断，不用重启。想用其它轮数（1–500）直接改配置文件。
 
 ## 什么时候触发
 
 | 路径 | 触发点 | 说明 |
 |---|---|---|
-| 自动 | `session/event` 的 `turn/end`，且当前轮次 ≥ `handoffRounds` | 只在**一轮收尾**后动手，不在 turn 中途打断（否则用户刚发的这一轮永远得不到回答）。轮次默认按宿主的 `turn/end` 数（`roundsMode: "turn"`，含评审重试、中断重发这些轮）；想按「人真正说话的轮」算就设 `roundsMode: "user"`。日志里会出现 `handoff triggered at round 15` |
+| 自动 | `session/event` 的 `turn/end`，且当前轮次 ≥ `handoffRounds` | 只在**一轮收尾**后动手，不在 turn 中途打断（否则用户刚发的这一轮永远得不到回答）。轮次默认按宿主的 `turn/end` 数（`roundsMode: "turn"`，含评审重试、中断重发这些轮）；想按「人真正说话的轮」算就设 `roundsMode: "user"`。日志里会出现 `handoff triggered at round 30` |
 | 手动 | 会话行 `…` 菜单的 **上下文交接：生成并续接** / 面板里的 **立即交接** | 人的判断永远优先：想提前换会话就点 |
 
 同一会话的**同一轮只尝试一次**。归档失败时交接整体中止（不建会话、不登记总线、原会话继续跑），并且不会在后续每一轮重撞同一个磁盘错误。
@@ -91,7 +95,7 @@ v0.3.0 起：轮次由 `turn/start` 推出（`turnMap`），用户消息按当�
 {
   "enabled": true,
   "autoHandoff": true,
-  "handoffRounds": 15,
+  "handoffRounds": 30,
   "archiveDir": ".dsh-archive",
   "handoffDir": "",
   "handoffFileName": "",
@@ -109,7 +113,7 @@ v0.3.0 起：轮次由 `turn/start` 推出（`turnMap`），用户消息按当�
 |---|---|---|
 | `enabled` | `true` | 文件不存在也算开启；`false` = 自动交接与手动触发都停 |
 | `autoHandoff` | `true` | `false` = 只保留手动触发 |
-| `handoffRounds` | `15` | 跑到第几轮强制交接（1–500）；**每次判断前重读，改完下一轮生效** |
+| `handoffRounds` | `30` | 跑到第几轮强制交接（1–500）；**每次判断前重读，改完下一轮生效** |
 | `archiveDir` | `.dsh-archive` | 归档目录，相对项目根；也可给绝对路径 |
 | `handoffDir` | `""` | 交接提示词文件目录；空 = 环境变量 `DSH_CONTEXT_BRIDGE_HANDOFF_DIR`，再空 = `~/.dsh/dsh-context-bridge/handoffs`。可绝对路径，也可相对项目根 |
 | `handoffFileName` | `""` | 提示词文件命名模板；空 = 环境变量 `DSH_CONTEXT_BRIDGE_HANDOFF_FILE_NAME`，再空 = `handoff-{stamp}-{sessionId8}.md`。**必须保留 `{stamp}` 与 `{sessionId8}`** |

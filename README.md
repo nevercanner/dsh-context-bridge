@@ -17,7 +17,7 @@ a sequence the host maintains itself (`turn/start`), stable and reproducible, an
 the plugin needs no counter state of its own.
 
 **Live threshold**: the config is re-read before every decision, with no caching,
-so changing `handoffRounds` from 15 to 20 mid-session takes effect on the next
+so changing `handoffRounds` from 30 to 40 mid-session takes effect on the next
 turn — no restart.
 
 Default **on**: no config file means 15 rounds and `.dsh-archive`. To disable
@@ -26,11 +26,15 @@ plugin entirely write `{"enabled": false}`.
 
 ---
 
+## Choose the round threshold from the menu
+
+Both the session row "..." menu and the handoff panel offer **15 / 20 / 25 / 30 / 40 / 50** rounds. One click writes `handoffRounds` into the project's `.dsh-bridge.json` (all other hand-written fields are left untouched) and takes effect on the next `turn/end` — no restart. For any other value (1–500), edit the config file.
+
 ## When it triggers
 
 | Path | Trigger | Notes |
 |---|---|---|
-| Automatic | `turn/end` on `session/event`, current round ≥ `handoffRounds` | Only after a turn **finishes** — never mid-turn, which would swallow the reply to the message you just sent. Rounds are the host's `turn/end` count by default (`roundsMode: "turn"`, which includes review retries and interrupted turns); set `roundsMode: "user"` to count only turns that carry a human message. The log shows `handoff triggered at round 15` |
+| Automatic | `turn/end` on `session/event`, current round ≥ `handoffRounds` | Only after a turn **finishes** — never mid-turn, which would swallow the reply to the message you just sent. Rounds are the host's `turn/end` count by default (`roundsMode: "turn"`, which includes review retries and interrupted turns); set `roundsMode: "user"` to count only turns that carry a human message. The log shows `handoff triggered at round 30` |
 | Manual | **上下文交接：生成并续接** in the session `…` menu / **立即交接** in the panel | Human judgement still wins: click to hand off early |
 
 Each round is attempted **at most once** per session. If archiving fails the whole
@@ -147,7 +151,7 @@ count (otherwise every session would register a name the user never chose).
 {
   "enabled": true,
   "autoHandoff": true,
-  "handoffRounds": 15,
+  "handoffRounds": 30,
   "archiveDir": ".dsh-archive",
   "handoffDir": "",
   "handoffFileName": "",
@@ -165,7 +169,7 @@ count (otherwise every session would register a name the user never chose).
 |---|---|---|
 | `enabled` | `true` | missing file counts as enabled; `false` stops both automatic and manual handoff |
 | `autoHandoff` | `true` | `false` keeps manual triggering only |
-| `handoffRounds` | `15` | hand off at this round (1–500); **re-read before every decision, so a change applies on the next turn** |
+| `handoffRounds` | `30` | hand off at this round (1–500); **re-read before every decision, so a change applies on the next turn** |
 | `archiveDir` | `.dsh-archive` | archive directory, relative to the project root or absolute |
 | `handoffDir` | `""` | directory for the generated prompt files; empty = env `DSH_CONTEXT_BRIDGE_HANDOFF_DIR`, then `~/.dsh/dsh-context-bridge/handoffs`. Absolute, or relative to the project root |
 | `handoffFileName` | `""` | name template for prompt files; empty = env `DSH_CONTEXT_BRIDGE_HANDOFF_FILE_NAME`, then `handoff-{stamp}-{sessionId8}.md`. Must keep both `{stamp}` and `{sessionId8}` |

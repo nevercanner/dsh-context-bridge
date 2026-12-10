@@ -2,7 +2,7 @@
  * host 半 —— 自动 + 手动交接。
  *
  * v0.2.0 起有两条触发路径：
- *   · **自动**：监听 `session/event`，会话跑到 `handoffRounds` 轮（默认 15）的
+ *   · **自动**：监听 `session/event`，会话跑到 `handoffRounds` 轮（默认 30）的
  *     `turn/end` 上强制交接一次（见 auto-handoff.js）。阈值每次判断前重读
  *     `.dsh-bridge.json`，中途改值下一轮就生效，不用重启。
  *   · **手动**：会话行菜单 / 面板按钮 → HTTP /run（人的即时判断，永远保留）。
@@ -25,7 +25,14 @@
  *      turn 中途打断，不动宿主的 LLM 流。
  */
 
-import { CONFIG_DEFAULTS, describeConfig, normalizeRoot, readProjectConfig } from './project-config.js'
+import {
+  CONFIG_DEFAULTS,
+  ROUNDS_CHOICES,
+  describeConfig,
+  normalizeRoot,
+  readProjectConfig,
+  writeHandoffRounds,
+} from './project-config.js'
 import { runHandoff, resolveProjectRoot } from './handoff-host.js'
 import { readNames, nameOf, namesPathFor } from './bus-names.js'
 import { createAutoHandoff } from './auto-handoff.js'
@@ -36,7 +43,7 @@ import { randomUUID } from 'node:crypto'
 
 export const name = 'dsh-context-bridge'
 export const description =
-  '会话交接：会话跑到 15 轮（可配）自动强制交接 —— 旧上下文完整归档、新会话接续、' +
+  '会话交接：会话跑到 30 轮（可配：菜单可选 15/20/25/30/40/50）自动强制交接 —— 旧上下文完整归档、新会话接续、' +
   '并用侧边栏手动名注册到会话总线；也可在会话行菜单里手动触发。'
 
 /** 不需要任何必需服务；其余全部 ctx.get 兜底。 */
@@ -263,6 +270,71 @@ export function routesFor(ctx, logger) {
         }
         const result = await manualHandoff(ctx, logger, { sessionId, projectRoot: root })
         return sendJson(res, result.ok ? 200 : 500, result)
+      },
+    },
+    {
+      // 菜单里的「交接轮数」写入口。只改 <项目>/.dsh-bridge.json 的 handoffRounds，
+      // 其它字段原样保留；文件坏了拒绝覆盖（覆盖等于悄悄丢用户手写的配置）。
+      // 改完下一轮 turn/end 就按新阈值判断 —— 自动交接每次判断前重读配置，不需要重启。
+      method: 'POST',
+      path: '/plugins/dsh-context-bridge/config',
+      async handler(req, res) {
+        const body = await readBody(req)
+        const sessionId = typeof body.session === 'string' ? body.session.trim() : ''
+        const roundsRaw = body.handoffRounds
+        const rounds = typeof roundsRaw === 'number' ? roundsRaw : Number(roundsRaw)
+        if (!Number.isFinite(rounds)) {
+          return sendJson(res, 400, {
+            error: {
+              code: 'E_ROUNDS',
+              message: `handoffRounds 必须是数字（可选 ${ROUNDS_CHOICES.join('/')}）`,
+            },
+          })
+        }
+        let root = ''
+        if (typeof body.project === 'string' && body.project.trim() !== '') {
+          try {
+            root = normalizeRoot(body.project)
+          } catch (error) {
+            return sendJson(res, 400, { error: { code: 'E_PROJECT', message: String(error) } })
+          }
+        } else {
+          if (sessionId === '') {
+            return sendJson(res, 400, { error: { code: 'E_SESSION', message: '缺少 session 或 project' } })
+          }
+          const agent = get(ctx, 'agents')?.get?.(sessionId)
+          root = (await projectRootOf(ctx, agent, sessionId)) ?? ''
+          if (root === '') {
+            return sendJson(res, 400, { error: { code: 'E_PROJECT', message: '无法确定会话所属项目' } })
+          }
+        }
+        try {
+          const written = await writeHandoffRounds(root, rounds)
+          logger?.info?.(
+            `[dsh-context-bridge] 交接轮数改为 ${written.handoffRounds}（${written.file}，${written.created ? '新建' : '已更新'}）`,
+          )
+          return sendJson(res, 200, { ok: true, ...written, projectRoot: root })
+        } catch (error) {
+          return sendJson(res, 409, { error: { code: 'E_CONFIG', message: String(error) } })
+        }
+      },
+    },
+    {
+      // 菜单要展示可选项与当前值，这里给一份最小的「配置视图」：
+      // 不暴露路径细节，只给轮数与自动交接开关（前端据此渲染选择器）。
+      method: 'GET',
+      path: '/plugins/dsh-context-bridge/rounds',
+      async handler(req, res) {
+        const url = new URL(String(req.url ?? '/'), 'http://x')
+        const sessionId = url.searchParams.get('session')?.trim() ?? ''
+        const agent = sessionId === '' ? undefined : get(ctx, 'agents')?.get?.(sessionId)
+        const root = (await projectRootOf(ctx, agent, sessionId)) ?? ''
+        const config = root === '' ? { ...CONFIG_DEFAULTS } : await readProjectConfig(root)
+        return sendJson(res, 200, {
+          choices: ROUNDS_CHOICES,
+          handoffRounds: config.handoffRounds ?? CONFIG_DEFAULTS.handoffRounds,
+          autoHandoff: config.autoHandoff !== false,
+        })
       },
     },
   ]

@@ -21,6 +21,20 @@ window.__ModuleLoader__.load({
 
     const NS = 'dsh-context-bridge'
 
+    /** 菜单里可选的自动交接轮数（与 host 半 src/config 的 ROUNDS_CHOICES 一致）。 */
+    const ROUNDS_CHOICES = [15, 20, 25, 30, 40, 50]
+
+    /**
+     * 写交接轮数：只改 <项目>/.dsh-bridge.json 的 handoffRounds。
+     * 下一轮 turn/end 就按新阈值判断（host 每次判断前重读配置，不用重启）。
+     */
+    async function saveHandoffRounds(sessionId, rounds) {
+      return api('/plugins/dsh-context-bridge/config', {
+        method: 'POST',
+        body: JSON.stringify({ session: sessionId, handoffRounds: rounds }),
+      })
+    }
+
     /** 由 apply(ctx) 注入：交接成功后切换到新会话的宿主 API（uiWorkspace.openSession）。 */
     let openSessionInHost = undefined
 
@@ -104,6 +118,9 @@ window.__ModuleLoader__.load({
       const [state, setState] = React.useState({ loading: true, enabled: false, status: '', name: '' })
       const [busy, setBusy] = React.useState(false)
       const [result, setResult] = React.useState('')
+      // 交接轮数（30 = 默认）与选择器展开状态
+      const [rounds, setRounds] = React.useState(30)
+      const [pickOpen, setPickOpen] = React.useState(false)
 
       React.useEffect(() => {
         let alive = true
@@ -116,6 +133,9 @@ window.__ModuleLoader__.load({
         api(`/plugins/dsh-context-bridge/status?session=${encodeURIComponent(sessionId)}`)
           .then((body) => {
             if (!alive) return
+            if (typeof body?.handoffRounds === 'number' && Number.isFinite(body.handoffRounds)) {
+              setRounds(body.handoffRounds)
+            }
             setState({
               loading: false,
               enabled: body?.enabled === true,
@@ -156,7 +176,24 @@ window.__ModuleLoader__.load({
       const title =
         result !== '' ? result : `把当前会话压成交接文档，开一个新会话继续。状态：${state.status || '读取中…'}`
 
+      const rowStyle = {
+        display: 'flex',
+        alignItems: 'center',
+        gap: 8,
+        width: '100%',
+        padding: '6px 10px',
+        border: 0,
+        background: 'transparent',
+        color: 'inherit',
+        font: 'inherit',
+        textAlign: 'left',
+        cursor: 'pointer',
+      }
+
       return h(
+        'div',
+        { style: { display: 'block' } },
+        h(
         'button',
         {
           type: 'button',
@@ -168,16 +205,7 @@ window.__ModuleLoader__.load({
             void run()
           },
           style: {
-            display: 'flex',
-            alignItems: 'center',
-            gap: 8,
-            width: '100%',
-            padding: '6px 10px',
-            border: 0,
-            background: 'transparent',
-            color: 'inherit',
-            font: 'inherit',
-            textAlign: 'left',
+            ...rowStyle,
             cursor: busy ? 'progress' : 'pointer',
             opacity: busy || sessionId === '' ? 0.6 : 1,
           },
@@ -190,6 +218,61 @@ window.__ModuleLoader__.load({
           },
           label,
         ),
+        ),
+        // ── 交接轮数行：点一下展开 15/20/25/30/40/50 选择 ──
+        // 值写进本项目的 .dsh-bridge.json，下一轮 turn/end 立即按新阈值判断（不用重启）。
+        h(
+          'button',
+          {
+            type: 'button',
+            role: 'menuitem',
+            title: '自动强制交接的轮数阈值（写入本项目的 .dsh-bridge.json，下一轮即生效）',
+            onClick: (event) => {
+              event.stopPropagation()
+              setPickOpen((open) => !open)
+            },
+            style: rowStyle,
+          },
+          h('span', { style: { width: 7, flex: 'none' } }),
+          h('span', { style: { flex: 1 } }, `交接轮数：${rounds} 轮`),
+          h('span', { style: { opacity: 0.6 } }, pickOpen ? '▾' : '▸'),
+        ),
+        pickOpen
+          ? h(
+              'div',
+              { style: { display: 'flex', flexWrap: 'wrap', gap: 4, padding: '0 10px 8px 25px' } },
+              ...ROUNDS_CHOICES.map((choice) =>
+                h(
+                  'button',
+                  {
+                    key: String(choice),
+                    type: 'button',
+                    onClick: async (event) => {
+                      event.stopPropagation()
+                      try {
+                        await saveHandoffRounds(sessionId, choice)
+                        setRounds(choice)
+                        setResult(`自动交接改为 ${choice} 轮`)
+                        setPickOpen(false)
+                      } catch (error) {
+                        setResult(`改轮数失败：${String(error?.message ?? error)}`)
+                      }
+                    },
+                    style: {
+                      padding: '2px 8px',
+                      borderRadius: 6,
+                      border: '1px solid rgba(127,127,127,0.4)',
+                      background: choice === rounds ? 'rgba(60,204,153,0.18)' : 'transparent',
+                      color: 'inherit',
+                      font: 'inherit',
+                      cursor: 'pointer',
+                    },
+                  },
+                  String(choice),
+                ),
+              ),
+            )
+          : null,
       )
     }
 
@@ -217,7 +300,12 @@ window.__ModuleLoader__.load({
       const reload = React.useCallback(() => {
         setState((current) => ({ ...current, loading: true, error: '' }))
         api(`/plugins/dsh-context-bridge/status?session=${encodeURIComponent(sessionId)}`)
-          .then((body) => setState({ loading: false, body, error: '' }))
+          .then((body) => {
+            if (typeof body?.handoffRounds === 'number' && Number.isFinite(body.handoffRounds)) {
+              setRounds(body.handoffRounds)
+            }
+            setState({ loading: false, body, error: '' })
+          })
           .catch((error) => setState({ loading: false, body: null, error: String(error?.message ?? error) }))
       }, [sessionId])
 
@@ -248,7 +336,7 @@ window.__ModuleLoader__.load({
       }, [busy, reload, sessionId])
 
       const body = state.body
-      const threshold = body?.handoffRounds ?? 15
+      const threshold = body?.handoffRounds ?? 30
       const autoOn = body?.autoHandoff !== false
       const rounds = typeof body?.rounds === 'number' ? `${body.rounds} / ${threshold}` : `— / ${threshold}`
       // 交接状态排第一行：用户实测痛点是「面板能看到交接内容，但分不清是交接前的
@@ -268,6 +356,42 @@ window.__ModuleLoader__.load({
         ['开关', body?.status ?? (state.loading ? '读取中…' : '—')],
         ['触发', autoOn ? `自动：${threshold} 轮一轮（也可手动）` : '手动（点按钮才执行）'],
         ['轮次', rounds],
+        [
+          '交接轮数',
+          h(
+            'span',
+            { style: { display: 'inline-flex', gap: 4, flexWrap: 'wrap' } },
+            ...ROUNDS_CHOICES.map((choice) =>
+              h(
+                'button',
+                {
+                  key: String(choice),
+                  type: 'button',
+                  title: `设为 ${choice} 轮自动交接（下一轮即生效，不用重启）`,
+                  onClick: async () => {
+                    try {
+                      await saveHandoffRounds(sessionId, choice)
+                      reload()
+                    } catch (error) {
+                      setResult(`改轮数失败：${String(error?.message ?? error)}`)
+                    }
+                  },
+                  style: {
+                    padding: '2px 8px',
+                    marginRight: 4,
+                    borderRadius: 6,
+                    border: '1px solid rgba(127,127,127,0.4)',
+                    background: choice === threshold ? 'rgba(60,204,153,0.18)' : 'transparent',
+                    color: 'inherit',
+                    font: 'inherit',
+                    cursor: 'pointer',
+                  },
+                },
+                String(choice),
+              ),
+            ),
+          ),
+        ],
         ['归档', body?.archiveDirPath ?? '—'],
         ['总线名', body?.busName ?? '（未注册）'],
       ]
@@ -317,7 +441,7 @@ window.__ModuleLoader__.load({
         h(
           'div',
           { style: { fontSize: 12, opacity: 0.5, lineHeight: 1.7 } },
-          '配置：项目根 .dsh-bridge.json —— {"enabled": true, "handoffRounds": 15, "archiveDir": ".dsh-archive"}。改阈值下一轮就生效，不用重启；归档写盘失败时交接中止，原会话继续跑。',
+          '配置：项目根 .dsh-bridge.json —— {"enabled": true, "handoffRounds": 30, "archiveDir": ".dsh-archive"}。改阈值下一轮就生效，不用重启；归档写盘失败时交接中止，原会话继续跑。',
         ),
       )
     }
