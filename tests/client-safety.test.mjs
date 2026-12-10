@@ -71,5 +71,5 @@ test('manifest 同时声明 dsh.bundle 与 dsh.client', async () => {
   assert.ok(pkg.dsh?.bundle?.patch, '缺少 dsh.bundle.patch —— 只声明 client 的插件装不上')
   assert.ok(pkg.dsh?.client?.platform === 'web', '缺少 dsh.client.platform')
   assert.ok(pkg.exports?.['./client'], '缺少 exports["./client"]')
-  assert.equal(pkg.name, '@fller/dsh-context-bridge')
+  assert.equal(pkg.name, 'dsh-context-bridge')
 })
