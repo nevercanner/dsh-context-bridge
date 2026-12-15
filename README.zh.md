@@ -26,13 +26,14 @@ DSH 会话**自动交接**。会话跑到 **30 轮**（`handoffRounds`，可改�
 
 同一会话的**同一轮只尝试一次**。归档失败时交接整体中止（不建会话、不登记总线、原会话继续跑），并且不会在后续每一轮重撞同一个磁盘错误。
 
-## 交接做了五件事
+## 交接做了六件事
 
 1. **归档旧上下文**（最先做，失败即整体中止）：`<项目>/.dsh-archive/<session_id>-<时间戳>.json`，字段 `session_id` / `archive_time` / `context_snapshot`（含系统提示、user/assistant 历史、tool/result 的全部原始事件）。tmp + rename 原子写，不留半个 JSON。
 2. **建新会话**：`agents.create({ sessionId, agentOptions, meta: { cwd, parentSession } })`，**不带 seed**（seed 里的 `user/message` 会占住 surface 首家，把日志写成读不回来的形状）。
-3. **登记会话总线**：注册名 = **侧边栏手动命名的会话名**（`session/title` 事件且 `source.kind === 'user'`），先把旧会话的同名登记摘掉（名称转移，避免同名双 owner）；没手动命名则回退成新会话 id（UUID）。
-4. **投递交接文档**：走 `agent.followup()`，让它真的开始干活，而不是挂着一份文档不动。
-5. **藏起旧会话**：`workspaceRegistry.archiveSession()`。若旧会话还有**进行中的轮**（`turn/start` 未收尾），不掐断——先只写归档，等这一轮收尾后的下一次 `turn/end` 再补做移出（自动交接路径会在后续轮重试同一步，已交接的会话不会被二次交接）。没有进行中的轮时，活动报错才退 `{ stopActivity: true }`。旧会话不再出现在活跃列表，但仍可从归档文件恢复。
+3. **把名字写进新会话自己**：`sessionTitle.rename(新会话, 源会话的侧边栏名)`，append 一条 `source.kind === 'user'` 的 `session/title` —— 侧边栏那一行立刻就是原会话的名字，下一代交接也继承得到。**必须在 `attach` 与 `followup` 之前**：宿主只在「会话还没有任何标题」时才生成 fallback 标题，晚一步侧栏就会被交接文档的抬头占位（v0.11.2 修，见下节）。
+4. **登记会话总线**：注册名与侧边栏同一个名字，先把旧会话的同名登记摘掉（名称转移，避免同名双 owner）；没有可继承的名字才回退成新会话 id（UUID）。
+5. **投递交接文档**：走 `agent.followup()`，让它真的开始干活，而不是挂着一份文档不动。
+6. **藏起旧会话**：`workspaceRegistry.archiveSession()`。若旧会话还有**进行中的轮**（`turn/start` 未收尾），不掐断——先只写归档，等这一轮收尾后的下一次 `turn/end` 再补做移出（自动交接路径会在后续轮重试同一步，已交接的会话不会被二次交接）。没有进行中的轮时，活动报错才退 `{ stopActivity: true }`。旧会话不再出现在活跃列表，但仍可从归档文件恢复。
 
 这几步的失败处理都在 `src/handoff-host.js` 的 `runHandoff` 里写成了显式分支，顺序不可调换。
 
@@ -79,15 +80,26 @@ v0.3.0 起：轮次由 `turn/start` 推出（`turnMap`），用户消息按当�
 
 宿主没有 `agents.create` 时，明确报原因，不建任何东西（旧上下文已经归档，归档路径会写在 detail 里）。
 
-## 会话总线注册名：侧边栏手动名，否则 UUID
+## 侧边栏会话名：写进新会话自己，再登记总线
 
 字段是 **`session.title`** —— 扫宿主源码确认的：`@deepseek-ai/dsh-client-ui-workspace/lib/client.js:999` 渲染会话行用的是 `session.title?.trim()`；宿主里**没有** `displayName` / `customName`。手动改名走 `sessionTitle.rename()`，它 append 一条 `session/title` 事件、`source: { kind: 'user' }`；自动生成的标题是 `provider` / `fallback`。
 
-所以「用户手动命名过」的判定只有一条可靠依据：**最新 title 快照的 `source.kind === 'user'`**。自动标题不算（否则每个会话都会用一个用户根本不认识的名字去注册总线）。
+**v0.11.2 之前这里是坏的**：交接只把名字登记进会话总线文件（`<项目>/.dsh-bus/names.json`），**从来没给新会话写过 `session/title`**。于是：
 
-- 读法：`sessionQuery.readTitleSnapshot(sessionId)`（活会话/历史会话都能读）→ 退回 `sessionTitle.get(session)` → 都没有就回退新会话 id（UUID）；
-- 有手动名：<名> 直接注册，旧会话的同名条目摘掉（名称转移）；
-- 名字被**别的**会话占用：退让成 `<名>-2`、`-3`……，绝不覆盖别人的登记；最长 64 字符。
+- 新会话在侧边栏**没有名字** → 宿主按「第一条用户消息的前几个词」生成 fallback 标题，而第一条用户消息就是交接文档，侧栏于是显示
+  `# 任务：给 dsh 的量化会话配一`、`# session-a1977eb3-c94b…` 这类从文档抬头截出来的垃圾名
+  （本机 `names.json` 里至今躺着 `"# session-784653d9-2d1d-4c3b-b1af-7e966bdfb545 (1)"` 这种残骸）；
+- 下一代交接从新会话出发时，它只有 fallback 标题（不是 `user`），拿不到「手动名」，总线名又退回 UUID —— **名字一代比一代烂**。
+
+现在的规则（`src/session-name.js`）：
+
+- 读法：`sessionQuery.readTitleSnapshot(sessionId)`（活会话/历史会话都能读）→ 退回 `sessionTitle.get(session)`；
+- 名字来源优先级：**手动名 → 任意来源的标题 → 源会话的总线注册名**。侧边栏显示的那一行才是要保留的东西，所以自动标题也继承；
+- 洗一遍再用：去 Markdown 抬头（`# ` / `> `）、压成一行、限长 64 字符；**纯会话 id 不算名字**（`session-xxxx`、`session-xxxx (1)` 一律丢弃），不让历史垃圾继续传；
+- 新会话写入：`sessionTitle.rename(新会话, 名字)`，`source.kind === 'user'` —— 名字钉在新会话身上，侧栏第一屏就对，下一代继续继承；
+- 总线注册：用同一个名字；旧会话的登记若也是这个名字，先摘掉（名称转移）；
+- 名字被**别的**会话占用：退让成 `<名>-2`、`-3`……，绝不覆盖别人的登记；
+- 没有可继承的名字：不动新会话标题（交给宿主生成），总线名回退新会话 id（UUID）。
 
 ## 怎么开
 

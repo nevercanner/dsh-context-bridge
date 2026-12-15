@@ -61,14 +61,21 @@ async function main() {
   const created = []
   const pushed = []
   const logs = []
+  // 侧边栏名：宿主把「最新 title 快照」放在 sessionTitle 上，手动改名走 rename。
+  // 这里让源会话带一个用户手动名，用来验证「名字会被搬进新会话自己」（v0.11.2）。
+  const titled = []
+  let sourceTitle
 
   const agents = {
     async create(options) {
       created.push(options)
-      return { agent: { id: options.sessionId } }
+      // 真实宿主 agents.create 解析出 { agent, dispose }，agent.session 就是 Session 实例
+      return { agent: { id: options.sessionId, session: { id: options.sessionId } } }
     },
     get(id) {
-      return created.some((c) => c.sessionId === id) ? { followup: (m) => pushed.push(m) } : undefined
+      const live = created.some((c) => c.sessionId === id)
+      if (!live && id !== 'session-src' && id !== 'session-src2') return undefined
+      return { session: { id }, followup: (m) => pushed.push(m) }
     },
   }
 
@@ -84,9 +91,24 @@ async function main() {
           },
         }
       }
+      if (name === 'sessionTitle') {
+        return {
+          get(session) {
+            if (sourceTitle === undefined) return undefined
+            if (session === undefined || session.id !== 'session-src' && session.id !== 'session-src2') return undefined
+            return { title: sourceTitle, source: { kind: 'user' } }
+          },
+          rename(session, title) {
+            titled.push([session && session.id, title])
+            return { title, source: { kind: 'user' } }
+          },
+        }
+      }
       if (name === 'workingDirectory') return { get: () => dir }
       // 12-10 起项目根按「会话所属工作区」解析：手动/自动两条用例的会话都挂在 dir 这个工作区
-      if (name === 'workspaceRegistry') return { list: () => [{ path: dir, sessionIds: ['session-src', 'session-auto'] }] }
+      if (name === 'workspaceRegistry') {
+        return { list: () => [{ path: dir, sessionIds: ['session-src', 'session-src2', 'session-auto'] }] }
+      }
       if (name === 'cwd') return dir
       if (name === 'sessionQuery') {
         return {
@@ -190,6 +212,28 @@ async function main() {
     doc.includes('旧上下文已完整归档') && doc.includes('.dsh-archive'), doc.slice(0, 300))
   check('原会话没有名字时不输出抬头（不塞「# 交接文档」）', !doc.startsWith('#'), doc.slice(0, 60))
 
+  console.log('4b) 源会话有侧边栏名 → 新会话标题 / 总线名 / 文档抬头都继承它（v0.11.2）')
+  sourceTitle = '管线维护'
+  const resT = fakeRes()
+  await runRoute.handler(
+    fakeReq({ method: 'POST', url: '/plugins/dsh-context-bridge/run', body: { session: 'session-src2' } }),
+    resT,
+  )
+  const bodyT = JSON.parse(resT.body)
+  check('HTTP 200', resT.statusCode === 200, resT.statusCode + ' ' + resT.body.slice(0, 200))
+  check('ok=true', bodyT.ok === true, bodyT.detail)
+  const wroteTitle = titled[titled.length - 1]
+  check(
+    '给新会话写了 session/title（侧边栏那一行的名字）',
+    wroteTitle !== undefined && wroteTitle[0] === bodyT.sessionId && wroteTitle[1] === '管线维护',
+    JSON.stringify(titled),
+  )
+  check('返回值带 sidebarTitle', bodyT.sidebarTitle === '管线维护', String(bodyT.sidebarTitle))
+  check('总线名与侧边栏名同源', bodyT.name === '管线维护', String(bodyT.name))
+  check('detail 说明名字去了哪（侧边栏名已继承）', String(bodyT.detail).includes('侧边栏名已继承'), bodyT.detail)
+  const docT = String(pushed[pushed.length - 1]?.content?.[0]?.text ?? '')
+  check('交接文档抬头用的是这个名字', docT.startsWith('# 管线维护'), docT.slice(0, 60))
+
   console.log('5) 自动交接：跑到第 30 轮的 turn/end 就强制交接（不手动点）')
   const autoEvents = []
   for (let turn = 1; turn <= 30; turn += 1) {
@@ -210,9 +254,9 @@ async function main() {
   check('日志里有 handoff triggered at round 30',
     logs.some(([level, line]) => level === 'info' && String(line).includes('handoff triggered at round 30')),
     JSON.stringify(logs.slice(-4)))
-  check('自动交接建了第 2 个会话', created.length === 2, `实际 ${created.length}`)
-  check('新会话的父会话是 session-auto', created[1]?.meta?.parentSession === 'session-auto',
-    JSON.stringify(created[1]?.meta))
+  check('自动交接又建了 1 个会话（手动 1 + 带名字 1 + 自动 1）', created.length === 3, `实际 ${created.length}`)
+  check('新会话的父会话是 session-auto', created[2]?.meta?.parentSession === 'session-auto',
+    JSON.stringify(created[2]?.meta))
   let archiveFiles = []
   try {
     archiveFiles = await readdir(join(dir, '.dsh-archive'))

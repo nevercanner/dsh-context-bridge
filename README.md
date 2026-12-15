@@ -51,12 +51,17 @@ and the same disk error is not retried on every later turn.
 2. **Create the new session**: `agents.create({ sessionId, agentOptions, meta: { cwd, parentSession } })`
    with **no seed** (a `user/message` in the seed occupies the protected surface
    head and writes an unreadable log).
-3. **Register on the bus** under the **manually named sidebar title**
-   (`session/title` with `source.kind === 'user'`), removing the old session's
-   entry first; with no manual name it falls back to the new session id (UUID).
-4. **Deliver the handoff document** via `agent.followup()` so the session starts
+3. **Give the new session the name** — `sessionTitle.rename(newSession, name)`,
+   which appends `session/title` with `source.kind === 'user'`. This is the row the
+   sidebar renders, and it is what the *next* handoff inherits. It runs **before**
+   `attach` and `followup` on purpose: the host only generates its fallback title
+   while a session has no title at all, so a late write would be pre-empted by the
+   handoff document's heading (the v0.11.2 defect, see below).
+4. **Register on the bus** under the same name, removing the old session's entry
+   first; with nothing to inherit it falls back to the new session id (UUID).
+5. **Deliver the handoff document** via `agent.followup()` so the session starts
    working.
-5. **Hide the old session**: `workspaceRegistry.archiveSession()`. If the old
+6. **Hide the old session**: `workspaceRegistry.archiveSession()`. If the old
    session still has a **running turn** (`turn/start` without `turn/end`) the
    plugin does not cut it off: the archive is written and the move out of the
    active list is retried on the next `turn/end` (a session is never handed off
@@ -115,17 +120,20 @@ even know the file exists.
 ## How the new session is started
 
 1. `agents.create({ sessionId, agentOptions, meta })` creates an **empty** session,
-   persisted by the host.
-2. The session is attached to the workspace (the host does not auto-attach sessions
+   persisted by the host. It resolves `{ agent, dispose }`; `agent.session` is the
+   exact instance the host stores, which is what `sessionTitle.rename()` requires.
+2. **The sidebar name is written onto that session** (`session/title`,
+   `source.kind === 'user'`) — before anything can generate a fallback title.
+3. The session is attached to the workspace (the host does not auto-attach sessions
    created through `agents.create`, and without it the sidebar project group never
    shows it).
-3. The handoff document is then delivered through `agent.followup()` so the
+4. The handoff document is then delivered through `agent.followup()` so the
    session starts working.
 
 If the host has no `agents.create`, the run fails with an explicit message and
 creates nothing (the old context is already archived; its path is in the detail).
 
-## Bus name: the manual sidebar title, otherwise the UUID
+## Sidebar name: written onto the new session, then registered on the bus
 
 The field is **`session.title`** — confirmed by reading the host source:
 `@deepseek-ai/dsh-client-ui-workspace/lib/client.js:999` renders session rows from
@@ -133,17 +141,37 @@ The field is **`session.title`** — confirmed by reading the host source:
 through `sessionTitle.rename()`, which appends a `session/title` event with
 `source: { kind: 'user' }`; generated titles are `provider` / `fallback`.
 
-So the only reliable test for "the user named this" is
-**`source.kind === 'user'` on the latest title snapshot**. Generated titles do not
-count (otherwise every session would register a name the user never chose).
+**Before v0.11.2 this was broken.** A handoff only wrote the name into the bus
+registry file (`<project>/.dsh-bus/names.json`) and **never onto the new session**,
+so:
 
-- Read path: `sessionQuery.readTitleSnapshot(sessionId)` (works for live and
-  historical sessions) → `sessionTitle.get(session)` → fall back to the new
-  session id (UUID);
-- With a manual name: register `<name>` itself, dropping the old session's entry
-  (name transfer);
+- the new session had **no title**, and the host generated a fallback from the
+  first user message — which is the handoff document. The sidebar then showed
+  `# 任务：给 dsh 的量化会话配一` or `# session-a1977eb3-c94b…` — junk cut out of
+  the document heading (this machine's `names.json` still holds
+  `"# session-784653d9-2d1d-4c3b-b1af-7e966bdfb545 (1)"` from that era);
+- the next handoff started from that session, found only a `fallback` title (not
+  `user`), so the bus name fell back to a UUID — **the name degraded generation
+  after generation**.
+
+The rules now (`src/session-name.js`):
+
+- Read path: `sessionQuery.readTitleSnapshot(sessionId)` (live or historical) →
+  `sessionTitle.get(session)`;
+- Name source, in order: **manual title → any title → the source session's bus
+  name**. The sidebar row is what users see, so generated titles are inherited too;
+- Every candidate is sanitised: Markdown heading/quote markers stripped, folded to
+  one line, clipped to 64 characters, and **a bare session id is not a name**
+  (`session-xxxx`, `session-xxxx (1)` are dropped) so old junk stops propagating;
+- New session: `sessionTitle.rename(newSession, name)` with
+  `source.kind === 'user'` — the name is pinned to the session, correct on the
+  sidebar's first render and inherited by the next generation;
+- Bus: registered under the same name; the old session's entry is dropped when it
+  held that same name (name transfer);
 - If another session holds that name: fall back to `<name>-2`, `-3`, … and never
-  overwrite someone else's registration; names are clipped to 64 characters.
+  overwrite someone else's registration;
+- Nothing to inherit: no title is written (the host generates one) and the bus name
+  falls back to the new session id (UUID).
 
 ## Enabling it
 

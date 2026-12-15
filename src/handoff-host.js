@@ -42,7 +42,7 @@ import { generateHandoffPromptFile, handoffFileSection } from './handoff-prompt.
 import { countTurns, hasRunningTurn } from './rounds.js'
 import { archiveDirFor, writeContextArchive } from './archive.js'
 import { resolve } from './ctx-services.js'
-import { readManualSessionName, titleTextOf } from './session-name.js'
+import { applySessionTitle, inheritedNameOf, readSessionTitleSnapshot, titleTextOf } from './session-name.js'
 
 /** 生成一个 session id（与宿主同款前缀，避免 UI 认不出）。 */
 export function makeSessionId(randomUUID) {
@@ -299,9 +299,16 @@ export async function collectHandoffInput(ctx, { sessionId, agent, projectRoot, 
   // 在本机默认都没启用，只有原始要求与工具轨迹一定存在。
   const trail = toolTrail(events)
   const facts = salientFacts(events)
+  // 侧边栏名：优先 sessionQuery.readTitleSnapshot（后台/历史会话也读得到），
+  // 再退活会话的 sessionTitle.get。交接要把它搬给新会话，所以这里必须拿到「真实的那个名字」。
+  const titleSnapshot = (await readSessionTitleSnapshot(ctx, { sessionId, agent })) ?? {
+    title: sessionTitleOf(ctx, agent) ?? '',
+    kind: undefined,
+  }
   return {
     projectRoot: projectRoot ?? '',
-    title: sessionTitleOf(ctx, agent) ?? '',
+    title: titleSnapshot.title,
+    titleKind: titleSnapshot.kind,
     sourceSessionId: sessionId,
     busName: nameOf(names, sessionId) ?? '',
     todos,
@@ -316,7 +323,7 @@ export async function collectHandoffInput(ctx, { sessionId, agent, projectRoot, 
     eventCount: events.length,
     // ↓ 新增：压缩后的关键事实 + 本地摘要 + 原始事件（给 buildHandoff 算锚点用）
     facts,
-    digest: localDigest({ title: sessionTitleOf(ctx, agent) ?? '', requests, lastRequestRaw, todos, summaryLines, facts, recent }),
+    digest: localDigest({ title: titleSnapshot.title ?? '', requests, lastRequestRaw, todos, summaryLines, facts, recent }),
     currentEvents: events,
   }
 }
@@ -352,11 +359,12 @@ export async function seedAndWake(ctx, { sessionId, text, name }) {
  * writeName：写 `<project>/.dsh-bus/names.json`，原子 tmp+rename）。
  *
  * 命名规则（验收要求）：
- *   1. 源会话在侧边栏被**手动命名**过 → 新会话直接用**这个名字本身**注册：
- *      先把源会话的登记摘掉（名称转移，避免同名双 owner 让 `dsh_bus_send` 歧义），
- *      再登记给新会话；
- *   2. 没有手动名字 → 回退成**新会话自己的 id（UUID）**，注册照常；
- *   3. 手动名字已被**别的**会话占用（用户给两个会话起了同名）→ 退让成 `<名>-2`，
+ *   1. 有可继承的名字（源会话的侧边栏标题 —— 手动名优先，其次自动标题；
+ *      再其次源会话的总线注册名，见 session-name.js 的 inheritedNameOf）→
+ *      新会话直接用**这个名字本身**注册：源会话的登记若也是这个名字，先摘掉它
+ *      （名称转移，避免同名双 owner 让 `dsh_bus_send` 歧义），再登记给新会话；
+ *   2. 没有可继承的名字 → 回退成**新会话自己的 id（UUID）**，注册照常；
+ *   3. 名字已被**别的**会话占用（用户给两个会话起了同名）→ 退让成 `<名>-2`，
  *      绝不覆盖别人的登记。
  *
  * @returns {Promise<{ok:boolean, name?:string, detail:string}>}
@@ -382,7 +390,7 @@ export async function registerBusName({ projectRoot, oldSessionId, newSessionId,
       name,
       detail: manual !== ''
         ? `已在会话总线用侧边栏名「${name}」登记新会话`
-        : `侧边栏未手动命名，已在会话总线用会话 id「${name}」登记`,
+        : `源会话没有可继承的名字，已在会话总线用会话 id「${name}」登记`,
     }
   } catch (error) {
     return { ok: false, detail: `总线登记失败：${String(error)}` }
@@ -432,19 +440,23 @@ export async function archiveOldSession(ctx, sessionId) {
 }
 
 /**
- * 执行一次交接：**归档旧上下文 → 建会话 → 登记总线 → 推文档 → 藏起旧会话**。
+ * 执行一次交接：**归档旧上下文 → 建会话 → 写名字 → 登记总线 → 推文档 → 藏起旧会话**。
  *
  * 顺序为什么是这个顺序（每步的失败处理都由它决定）：
  *   1. **归档先做**。归档是这次交接唯一的不可逆副作用里最便宜、最可验证的一步；
  *      它失败（磁盘拒写、目录不可用、上下文不可序列化）就整体中止 ——
  *      不建新会话、不登记总线、旧会话原样继续跑（验收要求 4）。
  *   2. 归档成功后建新会话。建会话失败时归档文件保留（旧上下文没丢，可以人工恢复）。
- *   3. 总线登记用**侧边栏手动名**，没有就回退新会话 id（UUID）。
- *   3.5 交接提示词文件：用一次模型调用把「最后一轮要求 + 已达成结论」写成
+ *   3. **把源会话的侧边栏名写进新会话自己**（sessionTitle.rename，source.kind = user）。
+ *      v0.11.2 修：以前只登记总线、不写标题，侧边栏于是按交接文档抬头自动生成
+ *      `# 任务：…` / `# session-…` 这种垃圾名，而且下一代交接继承不到名字。
+ *      必须在 attach / followup 之前写 —— 晚一步宿主已经按第一条消息生成了 fallback 标题。
+ *   4. 总线登记用**同一个名字**（手动名 → 侧边栏标题 → 新会话 id），没有名字才回退 UUID。
+ *   4.5 交接提示词文件：用一次模型调用把「最后一轮要求 + 已达成结论」写成
  *      Markdown 落盘（每次交接一个新文件），路径追加进交接文档末尾并写台账。
  *      这一步 fail-open：模型超时、目录不可写都只 warn，文档照原样投递。
- *   4. 交接文档走 followup 投递（不能当 seed：surface 首家必须留给 system/message）。
- *   5. 最后把旧会话从活跃列表归档（workspaceRegistry.archiveSession），
+ *   5. 交接文档走 followup 投递（不能当 seed：surface 首家必须留给 system/message）。
+ *   6. 最后把旧会话从活跃列表归档（workspaceRegistry.archiveSession），
  *      失败只记 detail，不回滚 —— 新会话已经带着交接文档跑起来了，
  *      为了「侧栏少一行」把它回滚掉才是真正的数据损失。
  *
@@ -455,7 +467,8 @@ export async function archiveOldSession(ctx, sessionId) {
  * @param {string} [input.projectRoot] 已解析好的项目根
  * @param {object} [input.config] 项目配置
  * @param {Function} [input.randomUUID] 便于测试注入
- * @returns {Promise<{ok:boolean, sessionId?:string, name?:string, text?:string, detail:string,
+ * @returns {Promise<{ok:boolean, sessionId?:string, name?:string, sidebarTitle?:string,
+ *   inheritedName?:string, text?:string, detail:string,
  *   aborted?:boolean, abortReason?:string, archiveFile?:string, archivedOldSession?:boolean,
  *   promptFile?:string, promptFileSource?:string}>}
  */
@@ -577,14 +590,19 @@ export async function runHandoff(ctx, input) {
   const route = resolveAgentOptions(ctx, agent)
   const id = makeSessionId(randomUUID ?? (() => globalThis.crypto?.randomUUID?.() ?? `${Date.now().toString(36)}`))
   const cwd = facts.projectRoot
+  let createdSession
   try {
     // 不带 seed：seed 里的 user/message 会占据 surface 首家（见文件头说明），
     // 建出来的会话第一次跑模型就变成读不回来的日志。交接文档一律走下面的 followup。
-    await agents.create({
+    const created = await agents.create({
       sessionId: id,
       ...(route === undefined ? {} : { agentOptions: route }),
       meta: { cwd, parentSession: sourceSessionId },
     })
+    // agents.create 解析出 { agent, dispose }；session 就是宿主存储里那个实例，
+    // rename 要求传同一个对象（SessionTitleService 用 ctx.sessions.get(id) === session 校验）。
+    createdSession =
+      created !== null && typeof created === 'object' ? (created.agent?.session ?? created.session) : undefined
   } catch (error) {
     return {
       ok: false,
@@ -593,21 +611,35 @@ export async function runHandoff(ctx, input) {
     }
   }
 
+  // ── 2) 名字：把源会话的侧边栏名写进**新会话自己** ────────────────────
+  // 这一步必须在 attach 与 followup **之前**：
+  //   · followup 会写进第一条 user/message，宿主随后按它生成 fallback 标题，
+  //     那时会话已经有标题就什么都不做 —— 晚一步，侧边栏就被交接文档的抬头占位
+  //     （真实症状：# 任务：给 dsh 的量化会话配一 / # session-a1977eb3-c94b…）；
+  //   · attach 之后侧栏就可能来取这条会话，先写名字 = 第一屏就对。
+  // 名字来源见 session-name.js 的 inheritedNameOf（手动名 → 任意标题 → 总线名）。
+  const inheritedName = inheritedNameOf({
+    title: facts.title,
+    kind: facts.titleKind,
+    busName: facts.busName,
+    sessionId: sourceSessionId,
+  })
+  const titled = await applySessionTitle(ctx, { sessionId: id, session: createdSession, name: inheritedName })
+
   // 新会话建好了，但宿主只在「走 session-controller 的常规创建路径」时才会把会话
   // attach 进 workspace（侧栏项目区据此显示）。我们走的是 agents.create，宿主不会
   // 自动挂载，所以这里手动 attach —— 否则会话在磁盘上存在、也有内容，侧栏却找不到。
   await attachToWorkspace(ctx, id, projectRoot)
 
-  // ── 2) 总线登记：侧边栏手动名（没有就回退 UUID）──────────────────────
-  const manualName = await readManualSessionName(ctx, { sessionId: sourceSessionId, agent })
+  // ── 3) 总线登记：与侧边栏同一个名字（没有就回退 UUID）────────────────
   const registered = await registerBusName({
     projectRoot,
     oldSessionId: sourceSessionId,
     newSessionId: id,
-    manualName,
+    manualName: inheritedName,
   })
 
-  // ── 3) 交接提示词文件：模型生成 → 原子落盘 → 路径回写（fail-open）───────
+  // ── 4) 交接提示词文件：模型生成 → 原子落盘 → 路径回写（fail-open）───────
   // 这一步只往交接文档里**追加**一个可独立阅读的入口，不改文档结构、不改触发时机。
   // 生成成功就把文件绝对路径写进文档末尾（新会话读到的第一段文字里就有它），
   // 同时写进项目台账并打一条 info 日志；生成失败（模型超时/目录不可写）只 warn，
@@ -631,17 +663,24 @@ export async function runHandoff(ctx, input) {
     })}\n`
   }
 
-  // ── 4) 投递交接文档 ────────────────────────────────────────────────
-  const seeded = await seedAndWake(ctx, { sessionId: id, text, name: registered.name ?? manualName })
+  // ── 5) 投递交接文档 ────────────────────────────────────────────────
+  const seeded = await seedAndWake(ctx, {
+    sessionId: id,
+    text,
+    name: registered.name ?? (inheritedName === '' ? undefined : inheritedName),
+  })
 
-  // ── 5) 旧会话不再出现在活跃列表 ────────────────────────────────────
+  // ── 6) 旧会话不再出现在活跃列表 ────────────────────────────────────
   const hidden = await archiveOldSession(ctx, sourceSessionId)
 
   return {
     ok: true,
     sessionId: id,
     ...(registered.name === undefined ? {} : { name: registered.name }),
-    ...(manualName === undefined ? {} : { manualName }),
+    // 名字继承的三种结局：写进新会话标题（sidebarTitle）、没有名字可继承（两者都没有）、
+    // 写了但宿主不认（titled.ok === false，detail 里带原因，交接照常完成）
+    ...(titled.ok === true && titled.name !== undefined ? { sidebarTitle: titled.name } : {}),
+    ...(inheritedName === '' ? {} : { inheritedName }),
     archiveFile: archive.file,
     archiveBytes: archive.bytes,
     archivedOldSession: hidden.ok,
@@ -650,6 +689,7 @@ export async function runHandoff(ctx, input) {
       : {}),
     text,
     detail: [
+      titled.detail,
       seeded.detail,
       registered.detail,
       hidden.detail,

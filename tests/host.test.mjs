@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { makeSessionId, resolveProjectRoot, runHandoff, seedAndWake } from '../src/handoff-host.js'
 import { readNames } from '../src/bus-names.js'
 import { readHandoffRecords } from '../src/handoff-file.js'
+import { applySessionTitle, inheritedNameOf, sanitizeSessionName } from '../src/session-name.js'
 
 // 交接提示词文件默认写到 ~/.dsh/dsh-context-bridge/handoffs；测试必须指到
 // 临时目录，否则每跑一次测试就往用户 home 里丢一堆 handoff-*.md。
@@ -298,7 +299,7 @@ test('runHandoff 用侧边栏手动名登记总线，并把旧会话的登记摘
   }
 })
 
-test('runHandoff 侧边栏未手动命名时注册名回退为新会话 id（UUID），不编造名字', async () => {
+test('runHandoff 只有自动标题时也继承到新会话（侧边栏名不丢、也不再回退 UUID）', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'bridge-noname-'))
   try {
     await mkdir(join(dir, '.dsh-bus'), { recursive: true })
@@ -343,10 +344,17 @@ test('runHandoff 侧边栏未手动命名时注册名回退为新会话 id（UUI
       randomUUID: () => 'n2',
     })
     assert.equal(result.ok, true)
-    assert.equal(result.name, 'session-n2', '没有手动名时用新会话 id 注册')
+    // v0.11.2 起：侧边栏名就是「最新 title 快照的文本」，不看 source.kind —— 用户看到的
+    // 那一行才是要保留的东西。自动标题（provider/fallback）同样继承，否则侧栏名字丢失。
+    assert.equal(result.name, '修复登录接口', '继承侧边栏标题本身，而不是退回 UUID')
+    assert.equal(result.inheritedName, '修复登录接口')
     const finalNames = await readNames(dir)
-    assert.equal(finalNames['session-n2'].name, 'session-n2')
-    assert.equal(finalNames['session-src'].name, '管线维护', '不手动命名时旧会话的登记保持不动')
+    assert.equal(finalNames['session-n2'].name, '修复登录接口')
+    assert.equal(
+      finalNames['session-src'].name,
+      '管线维护',
+      '名字不一致时不摘旧登记（名称转移只在「新名 = 旧名」时做）',
+    )
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
@@ -572,4 +580,166 @@ test('runHandoff：cwd 漂进归档目录时，交接仍锚在会话所属工作
   } finally {
     await rm(project, { recursive: true, force: true })
   }
+})
+
+// ── 侧边栏会话名的继承（v0.11.2）──────────────────────────────────────────
+// 事故症状：交接之后侧边栏里那一行不是原会话的名字，而是宿主按**交接文档抬头**
+// 生成的 fallback 标题（"# 任务：给 dsh 的量化会话配一"、"# session-a1977eb3…"）。
+// 根因：交接只把名字登记进了会话总线（.dsh-bus/names.json），从来没给新会话写过
+// session/title —— 名字只活在一份插件自己的文件里，侧边栏看不到，下一代也继承不到。
+
+function sessionTitleStub({ snapshot, calls, order }) {
+  return {
+    get: () => snapshot,
+    rename(session, title) {
+      calls.push([session && session.id, title])
+      if (order !== undefined) order.push('rename')
+      return { title, source: { kind: 'user' } }
+    },
+    current() {
+      throw new Error('宿主没有 current 方法；调用它就说明退化了')
+    },
+  }
+}
+
+function observationStub() {
+  const observation = {
+    events: [
+      { type: 'user/message', data: { turn: 1, message: { role: 'user', content: [{ type: 'text', text: '修一下登录' }] } } },
+    ],
+  }
+  observation[Symbol.dispose] = () => {}
+  return observation
+}
+
+test('runHandoff 把源会话的侧边栏名写进新会话标题，且写在投递交接文档之前', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'bridge-title-'))
+  const calls = []
+  const order = []
+  try {
+    const agents = {
+      async create(options) {
+        const session = { id: options.sessionId }
+        return { agent: {
+          id: options.sessionId,
+          session,
+          followup() { order.push('followup') },
+        } }
+      },
+      get(id) {
+        return { session: { id }, followup() { order.push('followup') } }
+      },
+    }
+    const ctx = fakeCtx({
+      projectRoot: dir,
+      services: {
+        agents,
+        workingDirectory: { get: () => dir },
+        sessionTitle: sessionTitleStub({
+          snapshot: { title: '管线维护', source: { kind: 'user' } },
+          calls,
+          order,
+        }),
+        sessionQuery: {
+          async observeSession() { return observationStub() },
+          // 手动命名的快照：source.kind === 'user'
+          async readTitleSnapshot() { return { session: { id: 'session-src' }, title: { title: '管线维护', source: { kind: 'user' } } } },
+        },
+      },
+    })
+    const result = await runHandoff(ctx, {
+      sourceSessionId: 'session-src',
+      agent: { session: { id: 'session-src' } },
+      config: {},
+      randomUUID: () => 't1',
+    })
+    assert.equal(result.ok, true, '交接应完成：' + result.detail)
+    assert.deepEqual(calls, [['session-t1', '管线维护']], 'rename 的目标是新会话、名字是源会话的侧边栏名')
+    assert.equal(result.sidebarTitle, '管线维护')
+    assert.equal(result.name, '管线维护', '总线名与侧边栏名同源')
+    assert.equal(order[0], 'rename', '必须先写标题再 followup：晚一步宿主就会按交接文档生成 fallback 标题')
+    assert.ok(result.detail.includes('侧边栏名已继承'), 'detail 要讲清名字去哪了：' + result.detail)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('runHandoff 源会话没有任何标题时不编造名字：不调 rename，总线回落新会话 id', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'bridge-title-none-'))
+  const calls = []
+  try {
+    const ctx = fakeCtx({
+      projectRoot: dir,
+      services: {
+        agents: {
+          async create(options) {
+            return { agent: { id: options.sessionId, session: { id: options.sessionId }, followup() {} } }
+          },
+          get: (id) => ({ session: { id }, followup() {} }),
+        },
+        workingDirectory: { get: () => dir },
+        sessionTitle: sessionTitleStub({ snapshot: undefined, calls }),
+        sessionQuery: {
+          async observeSession() { return observationStub() },
+          async readTitleSnapshot() { return { session: { id: 'session-src' } } },
+        },
+      },
+    })
+    const result = await runHandoff(ctx, {
+      sourceSessionId: 'session-src',
+      agent: { session: { id: 'session-src' } },
+      config: {},
+      randomUUID: () => 't2',
+    })
+    assert.equal(result.ok, true, '没有名字也不该挡交接：' + result.detail)
+    assert.deepEqual(calls, [], '没有名字可继承时不该写标题')
+    assert.equal(result.sidebarTitle, undefined)
+    assert.equal(result.inheritedName, undefined)
+    assert.equal(result.name, 'session-t2', '总线照旧回落新会话 id')
+    const names = await readNames(dir)
+    assert.equal(names['session-t2'].name, 'session-t2')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('applySessionTitle：拿不到创建返回的 session 时，退回宿主会话存储取同一个实例', async () => {
+  const renamed = []
+  const session = { id: 'session-n9' }
+  const ctx = {
+    get(name) {
+      if (name === 'sessionTitle') return { rename: (target, title) => { renamed.push([target === session, title]); return { title } } }
+      if (name === 'sessions') return { get: (id) => (id === 'session-n9' ? session : undefined) }
+      return undefined
+    },
+  }
+  const result = await applySessionTitle(ctx, { sessionId: 'session-n9', name: '量化会话' })
+  assert.equal(result.ok, true)
+  assert.deepEqual(renamed, [[true, '量化会话']], '必须传存储里那个 Session 实例（rename 会校验同一性）')
+})
+
+test('applySessionTitle：宿主没有 sessionTitle.rename 时返回失败但不抛', async () => {
+  const result = await applySessionTitle({ get: () => undefined }, { sessionId: 's', name: '名字' })
+  assert.equal(result.ok, false)
+  assert.ok(result.detail.includes('sessionTitle'))
+})
+
+test('sanitizeSessionName：去 Markdown 抬头、压成一行、丢弃纯会话 id、限长', () => {
+  assert.equal(sanitizeSessionName('# 管线维护'), '管线维护', '不能把 # 钉进侧边栏')
+  assert.equal(sanitizeSessionName('  ##  量化会话 \n第二行'), '量化会话', '只取第一行')
+  assert.equal(sanitizeSessionName('> 引用来的名字'), '引用来的名字')
+  assert.equal(sanitizeSessionName('session-a1977eb3-ca94-40df-bdee-45dde485eaa4'), '', '纯会话 id 不是名字')
+  assert.equal(sanitizeSessionName('session-784653d9-2d1d-4c3b-b1af-7e966bdfb545 (1)'), '', 'id + (1) 也不是名字')
+  assert.equal(sanitizeSessionName('   '), '')
+  assert.equal(sanitizeSessionName(undefined), '')
+  assert.equal(Array.from(sanitizeSessionName('名'.repeat(200))).length, 64, '限长 64')
+  assert.equal(sanitizeSessionName('🐛 修复｜交接后丢名字'), '🐛 修复｜交接后丢名字', 'emoji 与全角竖线原样保留')
+})
+
+test('inheritedNameOf：手动名 > 任意标题 > 总线名，且绝不把会话 id 当名字', () => {
+  assert.equal(inheritedNameOf({ title: '管线维护', kind: 'user', busName: '别的名字', sessionId: 'session-src' }), '管线维护')
+  assert.equal(inheritedNameOf({ title: '修复登录接口', kind: 'provider', busName: '', sessionId: 'session-src' }), '修复登录接口')
+  assert.equal(inheritedNameOf({ title: '', kind: undefined, busName: '管线维护', sessionId: 'session-src' }), '管线维护')
+  assert.equal(inheritedNameOf({ title: 'session-src', kind: 'fallback', busName: '', sessionId: 'session-src' }), '', '标题就是 id 时不算名字')
+  assert.equal(inheritedNameOf({}), '')
 })
