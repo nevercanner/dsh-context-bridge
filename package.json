@@ -1,6 +1,6 @@
 {
   "name": "dsh-context-bridge",
-  "version": "0.11.2",
+  "version": "0.12.0",
   "description": "会话交接：跑到 30 轮（可配）自动强制交接——旧上下文完整归档、交接文档带原始要求与工具轨迹并指向归档、新会话继承侧边栏会话名（既是它自己的标题也是总线注册名）；也支持手动触发。",
   "type": "module",
   "main": "lib/index.js",

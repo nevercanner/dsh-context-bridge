@@ -43,6 +43,7 @@ import { countTurns, hasRunningTurn } from './rounds.js'
 import { archiveDirFor, writeContextArchive } from './archive.js'
 import { resolve } from './ctx-services.js'
 import { applySessionTitle, inheritedNameOf, readSessionTitleSnapshot, titleTextOf } from './session-name.js'
+import { rebindScheduleTargets } from './schedule-retarget.js'
 
 /** 生成一个 session id（与宿主同款前缀，避免 UI 认不出）。 */
 export function makeSessionId(randomUUID) {
@@ -470,7 +471,7 @@ export async function archiveOldSession(ctx, sessionId) {
  * @returns {Promise<{ok:boolean, sessionId?:string, name?:string, sidebarTitle?:string,
  *   inheritedName?:string, text?:string, detail:string,
  *   aborted?:boolean, abortReason?:string, archiveFile?:string, archivedOldSession?:boolean,
- *   promptFile?:string, promptFileSource?:string}>}
+ *   promptFile?:string, promptFileSource?:string, scheduleRetarget?:object}>}
  */
 export async function runHandoff(ctx, input) {
   const { sourceSessionId, agent, config = {}, randomUUID } = input
@@ -670,8 +671,21 @@ export async function runHandoff(ctx, input) {
     name: registered.name ?? (inheritedName === '' ? undefined : inheritedName),
   })
 
+  // ── 5.5) 活跃定时任务跟随到新会话，之后才允许归档旧会话 ────────────
+  // 宿主 dsh-schedule 监听 workspace/session-stop：归档旧会话会直接删掉仍绑定它的
+  // 活跃任务。所以改绑必须在 archiveOldSession **之前**，用新会话作为 actor，
+  // expectedUpdatedAt 做 CAS，只改 target，不重建任务、不丢 rrule/下一次触发时间。
+  // schedule 不存在时跳过；发现任务却改绑失败时保留旧会话，让自动交接下一轮重试，
+  // 不因为一个可选服务的瞬时故障把用户的定时任务删掉。
+  const scheduleRetarget = await rebindScheduleTargets(ctx, {
+    sourceSessionId,
+    newSessionId: id,
+  })
+
   // ── 6) 旧会话不再出现在活跃列表 ────────────────────────────────────
-  const hidden = await archiveOldSession(ctx, sourceSessionId)
+  const hidden = scheduleRetarget.pending
+    ? { ok: false, deferred: true, detail: '旧会话暂不归档：仍有定时任务未完成改绑，将在下一轮重试' }
+    : await archiveOldSession(ctx, sourceSessionId)
 
   return {
     ok: true,
@@ -684,6 +698,7 @@ export async function runHandoff(ctx, input) {
     archiveFile: archive.file,
     archiveBytes: archive.bytes,
     archivedOldSession: hidden.ok,
+    scheduleRetarget,
     ...(promptFile.ok === true && typeof promptFile.file === 'string'
       ? { promptFile: promptFile.file, promptFileSource: promptFile.source }
       : {}),
@@ -693,6 +708,9 @@ export async function runHandoff(ctx, input) {
       seeded.detail,
       registered.detail,
       hidden.detail,
+      ...(scheduleRetarget.status === 'retargeted' || scheduleRetarget.status === 'partial' || scheduleRetarget.status === 'failed'
+        ? [scheduleRetarget.detail]
+        : []),
       `旧上下文已归档：${archive.file}（${archive.bytes} 字节，${archive.eventCount} 条事件）`,
       promptFile.ok === true && typeof promptFile.file === 'string'
         ? `交接提示词文件：${promptFile.file}（${promptFile.source}，${promptFile.bytes} 字节）`

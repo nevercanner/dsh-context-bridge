@@ -21,6 +21,7 @@ import { readProjectConfig } from './project-config.js'
 import { archiveOldSession, resolveProjectRoot, runHandoff } from './handoff-host.js'
 import { resolve } from './ctx-services.js'
 import { roundsOf, shouldAutoHandoff } from './rounds.js'
+import { rebindScheduleTargets } from './schedule-retarget.js'
 
 /** 触发日志里必须出现的字样（验收：日志中可见 handoff triggered at round N）。 */
 export function triggerMessage(rounds, threshold, sessionId) {
@@ -103,8 +104,12 @@ async function roundsFor(ctx, { sessionId, session, mode }) {
 export function createAutoHandoff({ ctx, logger, inFlight, randomUUID }) {
   /** sessionId → 已经尝试过交接的轮次 */
   const lastAttempt = new Map()
-  /** 已交接、但旧会话可能还没移出活跃列表的会话（下一轮 turn/end 补做一次归档） */
-  const handedOff = new Set()
+  /**
+   * 已交接、但旧会话可能还没移出活跃列表：sourceSessionId → successorSessionId。
+   * 归档被推迟（旧会话仍在跑）或定时任务改绑失败时，下一轮 turn/end 补做；
+   * 预留 successor 才能在重试归档前先重试定时任务改绑，绝不跳过它直接归档。
+   */
+  const handedOff = new Map()
   /** 最近一次跳过交接的原因（诊断用；侧栏 status 会读它） */
   const lastSkip = new Map()
 
@@ -123,6 +128,16 @@ export function createAutoHandoff({ ctx, logger, inFlight, randomUUID }) {
     // 已经交接过的会话：不再交接第二次，只把「还没移出活跃列表」这件事补做完
     // （归档时若它还有进行中的轮，会先跳过强制停活，见 archiveOldSession）。
     if (handedOff.has(sessionId)) {
+      const successorSessionId = handedOff.get(sessionId)
+      if (typeof successorSessionId === 'string' && successorSessionId !== '') {
+        const retry = await rebindScheduleTargets(ctx, { sourceSessionId: sessionId, newSessionId: successorSessionId })
+        if (retry.pending) {
+          const reason = `定时任务改绑仍待重试：${retry.detail}`
+          lastSkip.set(sessionId, { reason, at: Date.now() })
+          logger?.warn?.(`[dsh-context-bridge] auto handoff retry deferred: ${reason}`)
+          return undefined
+        }
+      }
       const hidden = await archiveOldSession(ctx, sessionId)
       if (hidden.ok) handedOff.delete(sessionId)
       return skip(sessionId, `already handed off${hidden.ok ? '（旧会话已移出活跃列表）' : `（仍待移除：${hidden.detail}）`}`)
@@ -158,8 +173,9 @@ export function createAutoHandoff({ ctx, logger, inFlight, randomUUID }) {
         if (result.ok) {
           lastAttempt.delete(sessionId)
           lastSkip.delete(sessionId)
-          // 旧会话可能还留在活跃列表（归档被推迟），下一轮 turn/end 再补一次
-          handedOff.add(sessionId)
+          // 旧会话可能还留在活跃列表（归档被推迟或定时任务改绑待重试），
+          // 下一轮 turn/end 带 successor 再补；不重新建会话、不重复归档。
+          handedOff.set(sessionId, result.sessionId)
           logger?.info?.(
             `[dsh-context-bridge] auto handoff done: ${sessionId} -> ${result.sessionId}` +
               (result.name === undefined ? '' : `（总线名「${result.name}」）`) +

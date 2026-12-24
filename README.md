@@ -8,7 +8,8 @@ the old session's **complete context** (system prompt, user/assistant history,
 tool results) is serialised into an archive JSON, a compact handoff document —
 current goal, what is done, what is next, project facts — is delivered to a new
 session, that session is registered on the session bus under **the name shown in
-the sidebar**, and the old session is archived out of the active list. Manual
+the sidebar**, active timed tasks bound to the old session are moved to the new
+session, and the old session is archived out of the active list. Manual
 triggering (menu row / panel button) still works.
 
 **Why rounds and not tokens**: token counts swing wildly with tool output, so one
@@ -61,7 +62,11 @@ and the same disk error is not retried on every later turn.
    first; with nothing to inherit it falls back to the new session id (UUID).
 5. **Deliver the handoff document** via `agent.followup()` so the session starts
    working.
-6. **Hide the old session**: `workspaceRegistry.archiveSession()`. If the old
+6. **Move timed tasks to the new session**: active tasks in native `dsh-schedule`
+   whose target is the old session are retargeted to it before the old session is
+   archived. This step is skipped when the host has no schedule service. See
+   [Timed tasks follow the handoff](#timed-tasks-follow-the-handoff).
+7. **Hide the old session**: `workspaceRegistry.archiveSession()`. If the old
    session still has a **running turn** (`turn/start` without `turn/end`) the
    plugin does not cut it off: the archive is written and the move out of the
    active list is retried on the next `turn/end` (a session is never handed off
@@ -132,6 +137,38 @@ even know the file exists.
 
 If the host has no `agents.create`, the run fails with an explicit message and
 creates nothing (the old context is already archived; its path is in the detail).
+
+## Timed tasks follow the handoff
+
+Archiving the old session emits `workspace/session-stop`; native `dsh-schedule`
+uses it to **delete** active tasks still targeting that session. The bridge
+therefore moves those tasks after the successor has accepted the handoff
+document and **before** archiving the old session.
+
+- **Scope**: only tasks with `status: "active"` and a direct
+  `target: { kind: "session", sessionId: <old> }`. Paused, ended, unrelated
+  sessions and `kind: "new"` tasks are untouched.
+- **Preservation**: each update uses native `schedule.edit` with only
+  `patch.target` pointing at the new session. The rule, timing, prompt, title,
+  kind and pause state stay as they are. The new session id is also passed as
+  the actor so native records it in `involvedSessionIds`.
+- **Paging and concurrency**: the bridge pages through all active tasks in
+  batches of 500 and edits with `expectedUpdatedAt`. On a version conflict it
+  re-reads with `schedule.view` and retries, up to four edit attempts per task.
+  If the task was deleted, paused or retargeted elsewhere in the meantime, it is
+  skipped. A changed rule or timing is preserved because the stale snapshot is
+  never written over it.
+- **Failure keeps the tasks alive**: if listing fails or any matching task
+  cannot be retargeted, `scheduleRetarget.pending` is `true` and the old session
+  is **not archived**, so native does not delete the remaining tasks. The new
+  session keeps the handoff and the warning
+  `schedule retarget pending` names the failed task ids. On the automatic path,
+  the next completed turn of the old session retries the rebind first and only
+  then archives it; it does not create another session or archive again.
+- **Compatibility**: `schedule` is optional. A host without it, or without the
+  `list`/`edit` methods, simply skips this step. A manual handoff that hits a
+  retarget failure leaves the old session visible with the tasks intact and
+  reports the failure in its result detail.
 
 ## Sidebar name: written onto the new session, then registered on the bus
 
@@ -285,8 +322,14 @@ archive directory alone.
 - "Round 30" counts host turns, not human messages: one request bounced three
   times by a review plugin is three rounds. If it swaps too eagerly, set
   `roundsMode: "user"` or raise `handoffRounds`.
-- A session is handed off **once**. Later turns only retry the move out of the
-  active list; they never produce a second archive or a second new session.
+- A session is handed off **once**. Later turns only retry a pending task
+  rebind and the move out of the active list; they never produce a second
+  archive or a second new session. If the old session never completes another
+  turn after a rebind failure, it stays visible for manual recovery — the tasks
+  are preserved rather than silently deleted.
+- Scheduled-task migration covers native `dsh-schedule` session targets only.
+  After a manual handoff with a pending rebind, inspect the result/log and
+  retarget the listed tasks before archiving the old session.
 - Automatic handoff swaps sessions at a turn boundary and makes no compaction
   judgement. To keep "compact first, hand off only if that stops helping", set
   `autoHandoff: false` and click when you decide.
