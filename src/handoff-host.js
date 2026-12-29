@@ -121,32 +121,75 @@ export async function readSessionSnapshot(ctx, sessionId) {
  * workspace.attachSession；但我们走 agents.create 直建，宿主不会自动挂载，
  * 必须自己补这一步。找不到匹配的 workspace 或宿主没暴露该服务时忽略 ——
  * 会话本身已建好，不影响交接，只影响侧栏可见性。
+ *
+ * 2026-12-28 事故：宿主 workspace 域升到 v3 后，Workspace 不再有 `path` 字段
+ * （目录在 environments 表，由 defaultEnvironmentId 指向），且 attachSession
+ * 不再校验会话 cwd —— 它只记账 id。旧实现精确匹配 `workspace.path` 必然失败，
+ * 于是遍历所有工作区逐个 attach，第一个（最新的「临时」工作区）就接走了新会话，
+ * 造成同项目交接被挂到别的侧栏项目下。现在必须先按目录精确解析出唯一工作区，
+ * 找不到就放弃，绝不遍历盲试。
  */
-async function attachToWorkspace(ctx, sessionId, projectRoot) {
-  try {
-    const registry = resolve(ctx, 'workspaceRegistry')
-    if (registry === undefined) return
-    const workspaces =
+/** 目录可比键：宿主存的是 realpath 物理路径，这里做最小归一（尾斜杠 / Windows 大小写）。 */
+function pathKey(dir) {
+  if (typeof dir !== 'string') return ''
+  const trimmed = dir.trim().replace(/[\\/]+$/, '')
+  return trimmed === '' ? '' : process.platform === 'win32' ? trimmed.toLowerCase() : trimmed
+}
+
+/** 取工作区的主目录：v3 走 defaultEnvironmentId → environments.mainDirectory，兼容旧版 workspace.path。 */
+function workspaceDirectoryOf(registry, workspace) {
+  const environments = registry?.environments
+  if (workspace?.defaultEnvironmentId !== undefined && typeof environments?.mainDirectory === 'function') {
+    try {
+      const dir = environments.mainDirectory(workspace.defaultEnvironmentId)
+      if (typeof dir === 'string' && dir.trim() !== '') return dir
+    } catch {
+      // 环境记录缺失时退到旧字段
+    }
+  }
+  return typeof workspace?.path === 'string' ? workspace.path : undefined
+}
+
+/** 按目录精确解析目标工作区；多个工作区共享同一主目录时优先源会话所属的那个。 */
+async function findTargetWorkspace(ctx, registry, projectRoot, sourceSessionId) {
+  const key = pathKey(projectRoot)
+  if (key === '') return undefined
+  let matches = []
+  if (typeof registry.findByMainDirectory === 'function') {
+    matches = Array.from((await registry.findByMainDirectory(projectRoot)) ?? [])
+  } else if (typeof registry.resolveByPath === 'function') {
+    const hit = await registry.resolveByPath(projectRoot)
+    if (hit !== undefined) matches = [hit]
+  } else {
+    // 兼容旧宿主 / 测试桩：list() 后逐个读实际主目录做精确匹配
+    const list =
       typeof registry.list === 'function'
         ? registry.list()
         : typeof registry.entries === 'function'
           ? Array.from(registry.entries().values())
           : []
-    // 优先精确匹配 path === projectRoot 的 workspace；若匹配不上（比如宿主对
-    // projectRoot 做了 realpath 展开导致字符串不等），就交给每个 workspace 的
-    // attachSession 自己校验 —— attachSession 内部会用 realpathNormalize 对比
-    // 会话 cwd 与 workspace.path，能对上才落盘，不会误挂到别的目录。
-    const exact = workspaces.find((workspace) => workspace?.path === projectRoot)
-    const candidates = exact !== undefined ? [exact] : workspaces
-    for (const workspace of candidates) {
-      if (typeof workspace?.attachSession !== 'function') continue
-      try {
-        await workspace.attachSession(sessionId)
-        return
-      } catch {
-        // 该校验失败就试下一个；都不行就静静放弃（会话本身已建好）
-      }
+    matches = list.filter((workspace) => pathKey(workspaceDirectoryOf(registry, workspace)) === key)
+  }
+  if (matches.length === 0) return undefined
+  if (matches.length > 1 && typeof sourceSessionId === 'string' && sourceSessionId !== '') {
+    const owner =
+      typeof registry.resolveBySession === 'function'
+        ? registry.resolveBySession(sourceSessionId)
+        : matches.find((workspace) => Array.isArray(workspace?.sessionIds) && workspace.sessionIds.includes(sourceSessionId))
+    if (owner !== undefined && matches.some((workspace) => workspace === owner || workspace?.id === owner?.id)) {
+      return owner
     }
+  }
+  return matches[0]
+}
+
+export async function attachToWorkspace(ctx, sessionId, projectRoot, sourceSessionId) {
+  try {
+    const registry = resolve(ctx, 'workspaceRegistry')
+    if (registry === undefined) return
+    const workspace = await findTargetWorkspace(ctx, registry, projectRoot, sourceSessionId)
+    if (workspace === undefined || typeof workspace.attachSession !== 'function') return
+    await workspace.attachSession(sessionId)
   } catch {
     // attach 失败不阻断交接：会话已创建，不影响交接本身，只影响侧栏可见性
   }
@@ -220,12 +263,6 @@ export async function resolveProjectRoot(ctx, agent, sessionId) {
   // ① 会话所属工作区（创建时锚定；cwd 漂移不影响归属）
   try {
     const registry = resolve(ctx, 'workspaceRegistry')
-    const list =
-      typeof registry?.list === 'function'
-        ? registry.list()
-        : typeof registry?.entries === 'function'
-          ? Array.from(registry.entries().values())
-          : []
     const id =
       typeof sessionId === 'string' && sessionId.trim() !== ''
         ? sessionId.trim()
@@ -233,8 +270,15 @@ export async function resolveProjectRoot(ctx, agent, sessionId) {
           ? agent.session.id
           : ''
     if (id !== '') {
-      const hit = list.find((workspace) => Array.isArray(workspace?.sessionIds) && workspace.sessionIds.includes(id))
-      if (hit !== undefined && typeof hit?.path === 'string' && hit.path.trim() !== '') return hit.path
+      // v3 宿主用 resolveBySession + environments.mainDirectory；旧宿主退到 list() + path
+      const hit =
+        typeof registry?.resolveBySession === 'function'
+          ? registry.resolveBySession(id)
+          : typeof registry?.list === 'function'
+            ? registry.list().find((workspace) => Array.isArray(workspace?.sessionIds) && workspace.sessionIds.includes(id))
+            : undefined
+      const dir = workspaceDirectoryOf(registry, hit)
+      if (typeof dir === 'string' && dir.trim() !== '') return dir
     }
   } catch {
     // 继续退
@@ -630,7 +674,7 @@ export async function runHandoff(ctx, input) {
   // 新会话建好了，但宿主只在「走 session-controller 的常规创建路径」时才会把会话
   // attach 进 workspace（侧栏项目区据此显示）。我们走的是 agents.create，宿主不会
   // 自动挂载，所以这里手动 attach —— 否则会话在磁盘上存在、也有内容，侧栏却找不到。
-  await attachToWorkspace(ctx, id, projectRoot)
+  await attachToWorkspace(ctx, id, projectRoot, sourceSessionId)
 
   // ── 3) 总线登记：与侧边栏同一个名字（没有就回退 UUID）────────────────
   const registered = await registerBusName({
